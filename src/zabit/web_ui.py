@@ -97,6 +97,7 @@ class WebUIServer:
             "processing_stage": self.controller.processing_stage,
             "live_notes": self.controller.live_notes,
             "last_error": self.controller.last_error,
+            "channel_levels": self.controller.last_channel_levels,
             "last_summary_markdown": self.controller.last_summary_markdown,
             "last_share_text": self.controller.last_share_text,
             "last_report": (

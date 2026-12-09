@@ -12,7 +12,12 @@ from zabit.calendar_watcher import CalendarEvent
 from zabit.config import AppConfig, ResolvedWhisper, default_data_dir
 from zabit.models import MeetingMetadata, Segment, SummaryResult
 from zabit.notifier import DesktopNotifier, Notifier
-from zabit.recorders import Recorder, create_recorder, default_recording_path
+from zabit.recorders import (
+    Recorder,
+    create_recorder,
+    default_recording_path,
+    describe_channel_levels,
+)
 from zabit.retention import cleanup_old_recordings
 from zabit.summarizer import summarize_with_fallback
 from zabit.transcribers import create_transcriber, format_transcript, transcribe_audio
@@ -56,6 +61,7 @@ class PipelineController:
         self._last_summary_markdown = ""
         self._last_meeting_title = ""
         self._last_error: str | None = None
+        self._last_channel_levels: str = ""
         self._end_prompted = False
 
     @property
@@ -109,6 +115,12 @@ class PipelineController:
     def last_report(self) -> WriteReport | None:
         with self._lock:
             return self._last_report
+
+    @property
+    def last_channel_levels(self) -> str:
+        """Per-channel peak report from the most recent recording, if measured."""
+        with self._lock:
+            return self._last_channel_levels
 
     @property
     def last_error(self) -> str | None:
@@ -239,6 +251,19 @@ class PipelineController:
         def _worker() -> None:
             try:
                 audio_path = rec.stop()
+                levels = describe_channel_levels(rec)
+                with self._lock:
+                    self._last_channel_levels = levels
+                if levels and "[UYARI]" in levels:
+                    # A silent channel is invisible in the file itself: same size,
+                    # same duration, just missing one side of the meeting. Say it
+                    # now, and put it in the note so the note explains itself.
+                    self.notifier.info("Kayıt Uyarısı", levels.split("\n")[-1][:200])
+                    metadata.user_notes = (
+                        f"{metadata.user_notes}\n\n{levels}".strip()
+                        if metadata.user_notes
+                        else levels
+                    )
                 resolved = self.cfg.resolve_whisper()
                 segments = self._transcribe_fn(
                     resolved,

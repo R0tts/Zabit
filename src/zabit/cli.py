@@ -23,7 +23,7 @@ from zabit.daemon import MeetingDaemon
 from zabit.desktop_app import open_app_window, toggle_running_daemon
 from zabit.hardware import detect_hardware
 from zabit.models import MeetingMetadata
-from zabit.recorders import create_recorder, default_recording_path
+from zabit.recorders import create_recorder, default_recording_path, describe_channel_levels
 from zabit.recorders.linux_pipewire import detect_linux_audio_sources
 from zabit.summarizer import summarize_with_fallback
 from zabit.transcribers import (
@@ -225,6 +225,11 @@ def _cmd_record(args: argparse.Namespace) -> int:
     out_path = Path(args.output).expanduser() if args.output else default_recording_path(args.title, ext=".wav")
     session = recorder.start(out_path)
     print(f"Kayıt başladı: backend={session.backend}, kanal={session.channels}, hedef={session.output_path}")
+    mic_name = getattr(recorder, "selected_mic", None)
+    loopback_name = getattr(recorder, "selected_loopback", None)
+    if mic_name or loopback_name:
+        print(f"      Mikrofon    : {mic_name or '(varsayılan)'}")
+        print(f"      Sistem sesi : {loopback_name or '(varsayılan)'}")
 
     try:
         if args.duration and args.duration > 0:
@@ -239,6 +244,9 @@ def _cmd_record(args: argparse.Namespace) -> int:
     final_path = recorder.stop()
     size_kb = final_path.stat().st_size / 1024
     print(f"Kayıt durduruldu: {final_path} ({size_kb:.1f} KB)")
+    levels = describe_channel_levels(recorder)
+    if levels:
+        print(levels)
 
     if args.process:
         args.audio = str(final_path)

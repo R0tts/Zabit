@@ -59,12 +59,77 @@ def interleave_stereo_pcm(left: array.array, right: array.array) -> bytes:
     return stereo.tobytes()
 
 
+def _pick_device(pa: Any, hint: str, *, inputs_only: bool = False, loopback_only: bool = False) -> Any:
+    """Return the first WASAPI device whose name contains `hint`, else None."""
+    needle = hint.casefold()
+    if loopback_only:
+        candidates = list(pa.get_loopback_device_info_generator())
+    else:
+        candidates = [pa.get_device_info_by_index(i) for i in range(pa.get_device_count())]
+    for dev in candidates:
+        if inputs_only and int(dev.get("maxInputChannels", 0)) < 1:
+            continue
+        if needle in str(dev["name"]).casefold():
+            return dev
+    return None
+
+
+def _loopback_names(pa: Any) -> list[str]:
+    """Names of every loopback device, for error messages."""
+    return [str(d["name"]) for d in pa.get_loopback_device_info_generator()]
+
+
+def _resolve_loopback(pa: Any, default_speakers: Any, hint: str | None) -> Any:
+    """Pick the device to capture system audio from.
+
+    Without a hint this follows the Windows default output device. That is the
+    right guess, but only a guess: if the user listens on another device (a
+    headset while the default is still the built-in speakers), the default
+    device's loopback carries no audio and the recording keeps a silent channel
+    without raising anything. `monitor_device` in the config pins the real one.
+
+    A hint that matches nothing raises instead of falling back, so a typo
+    cannot silently record the wrong device for a whole meeting.
+    """
+    if hint:
+        dev = _pick_device(pa, hint, loopback_only=True)
+        if dev is not None:
+            return dev
+        raise RuntimeError(
+            f"monitor_device olarak {hint!r} verildi ama eşleşen aygıt yok. "
+            f"Mevcut loopback aygıtları: {', '.join(_loopback_names(pa)) or '(hiç yok)'}"
+        )
+    if default_speakers.get("isLoopbackDevice"):
+        return default_speakers
+    for dev in pa.get_loopback_device_info_generator():
+        if str(default_speakers["name"]) in str(dev["name"]):
+            return dev
+    return default_speakers
+
+
 class WindowsWASAPIRecorder:
     """Captures Windows default mic (Left) and WASAPI loopback speaker (Right) via pyaudiowpatch."""
 
-    def __init__(self, *, sample_rate: int = 16000, chunk_ms: int = 100) -> None:
+    SILENCE_PEAK = 150
+    """Peak |sample| below which a 16-bit channel counts as silent (about -47 dBFS)."""
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = 16000,
+        chunk_ms: int = 100,
+        mic_hint: str | None = None,
+        loopback_hint: str | None = None,
+    ) -> None:
         self.sample_rate = sample_rate
         self.chunk_ms = chunk_ms
+        self.mic_hint = mic_hint
+        self.loopback_hint = loopback_hint
+        self.selected_mic: str | None = None
+        self.selected_loopback: str | None = None
+        self.channel_peaks: dict[str, int] = {}
+        self._peak_mic = [0]
+        self._peak_sys = [0]
         self._stop_event = threading.Event()
         self._writer_thread: threading.Thread | None = None
         self._mic_thread: threading.Thread | None = None
@@ -95,12 +160,13 @@ class WindowsWASAPIRecorder:
         default_mic = pa.get_device_info_by_index(int(wasapi_info["defaultInputDevice"]))
         default_speakers = pa.get_device_info_by_index(int(wasapi_info["defaultOutputDevice"]))
 
-        loopback_dev = default_speakers
-        if not loopback_dev.get("isLoopbackDevice"):
-            for dev in pa.get_loopback_device_info_generator():
-                if default_speakers["name"] in dev["name"]:
-                    loopback_dev = dev
-                    break
+        if self.mic_hint:
+            default_mic = _pick_device(pa, self.mic_hint, inputs_only=True) or default_mic
+
+        loopback_dev = _resolve_loopback(pa, default_speakers, self.loopback_hint)
+
+        self.selected_mic = str(default_mic["name"])
+        self.selected_loopback = str(loopback_dev["name"])
 
         mic_rate = int(default_mic["defaultSampleRate"])
         mic_ch = max(1, min(2, int(default_mic["maxInputChannels"])))
@@ -114,6 +180,9 @@ class WindowsWASAPIRecorder:
         sys_q: queue.Queue[array.array] = queue.Queue(maxsize=64)
         self._stop_event.clear()
         self._error = None
+        self._peak_mic[0] = 0
+        self._peak_sys[0] = 0
+        self.channel_peaks = {}
 
         mic_stream = pa.open(
             format=pyaudio.paInt16,
@@ -132,12 +201,23 @@ class WindowsWASAPIRecorder:
             frames_per_buffer=sys_frames,
         )
 
-        def _reader(stream: Any, frames: int, ch: int, rate: int, out_q: queue.Queue[array.array]) -> None:
+        def _reader(
+            stream: Any,
+            frames: int,
+            ch: int,
+            rate: int,
+            out_q: queue.Queue[array.array],
+            peak_box: list[int],
+        ) -> None:
             try:
                 while not self._stop_event.is_set():
                     raw = stream.read(frames, exception_on_overflow=False)
                     mono = downmix_to_mono_int16(raw, ch)
                     resampled = resample_mono_int16(mono, rate, self.sample_rate)
+                    if resampled:
+                        peak = max(max(resampled), -min(resampled))
+                        if peak > peak_box[0]:
+                            peak_box[0] = peak
                     try:
                         out_q.put_nowait(resampled)
                     except queue.Full:
@@ -186,12 +266,12 @@ class WindowsWASAPIRecorder:
         self._output_path = target
         self._mic_thread = threading.Thread(
             target=_reader,
-            args=(mic_stream, mic_frames, mic_ch, mic_rate, mic_q),
+            args=(mic_stream, mic_frames, mic_ch, mic_rate, mic_q, self._peak_mic),
             daemon=True,
         )
         self._sys_thread = threading.Thread(
             target=_reader,
-            args=(sys_stream, sys_frames, sys_ch, sys_rate, sys_q),
+            args=(sys_stream, sys_frames, sys_ch, sys_rate, sys_q, self._peak_sys),
             daemon=True,
         )
         self._writer_thread = threading.Thread(target=_writer, daemon=True)
@@ -220,6 +300,7 @@ class WindowsWASAPIRecorder:
         self._sys_thread = None
         self._writer_thread = None
         self._output_path = None
+        self.channel_peaks = {"mic": self._peak_mic[0], "system": self._peak_sys[0]}
 
         if self._error is not None:
             raise RuntimeError(f"WASAPI kayıt hatası: {self._error}") from self._error

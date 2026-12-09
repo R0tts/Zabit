@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from zabit.config import default_data_dir
 from zabit.vault_writer import slugify
+import math
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,3 +49,40 @@ def default_recording_path(title: str | None = None, ext: str = ".wav") -> Path:
     if not ext.startswith("."):
         ext = f".{ext}"
     return rec_dir / f"{ts}{suffix}{ext}"
+
+
+def describe_channel_levels(recorder: Any) -> str:
+    """Report per-channel peaks, naming any channel that stayed silent.
+
+    This exists for a failure that leaves no trace otherwise: the recording
+    runs, the file is the expected size, and the other party is simply not in
+    it. Measured once on Windows: a 3-minute meeting whose system channel
+    peaked at about -81 dBFS, because the loopback followed the default output
+    device while the user listened on a headset. Nothing raised, and the
+    transcript came back as a monologue.
+
+    Returns an empty string for recorders that do not measure levels.
+    """
+    peaks = getattr(recorder, "channel_peaks", None) or {}
+    if not peaks:
+        return ""
+    threshold = int(getattr(recorder, "SILENCE_PEAK", 150))
+    labels = {"mic": "mikrofon", "system": "sistem sesi"}
+    parts: list[str] = []
+    silent: list[str] = []
+    for key, peak in peaks.items():
+        label = labels.get(key, key)
+        level = "-inf" if peak <= 0 else f"{20 * math.log10(peak / 32767):.0f}"
+        parts.append(f"{label} {level} dBFS")
+        if peak < threshold:
+            silent.append(label)
+    line = "Kanal tepe seviyeleri: " + ", ".join(parts)
+    if silent:
+        line += (
+            "\n[UYARI] Sessiz kalan kanal: "
+            + ", ".join(silent)
+            + ". Bu kanal kayda hic girmedi. Yanlis aygit secilmis olabilir; "
+            "config'de [recorder] monitor_device (sistem sesi) ya da mic_device ile "
+            "dogru aygiti sabitleyebilirsin."
+        )
+    return line
