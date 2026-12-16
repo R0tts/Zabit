@@ -87,6 +87,9 @@ def describe_channel_levels(recorder: Any) -> str:
             for name, peak in per_device.items()
         )
         line += "\n      Yakalanan cikislar: " + detail
+    fallback = getattr(recorder, "mic_fallback", None)
+    if fallback:
+        line += "\n[UYARI] " + str(fallback)
     if silent:
         line += (
             "\n[UYARI] Sessiz kalan kanal: "

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +35,14 @@ class MeetingDaemon:
         self._poll_thread: threading.Thread | None = None
         self._call_thread: threading.Thread | None = None
         self.last_processing_thread: threading.Thread | None = None
+        # Heartbeat of the microphone watch. Without it "is the trigger alive?"
+        # has no answer from outside: the panel answers, the process runs, the
+        # tray icon sits there, and a watch thread that never ticks looks
+        # exactly the same. This repo already paid for that shape of mistake
+        # once, with a config flag that was dead on one platform.
+        self.last_call_check: float = 0.0
+        self.call_checks = 0
+        self.last_seen_apps: list[str] = []
         self._call_detector = CallDetector(
             sustained_seconds=float(cfg.recorder.call_detect_seconds),
             cooldown_seconds=float(cfg.recorder.call_cooldown_seconds),
@@ -100,6 +109,9 @@ class MeetingDaemon:
             return "kapali"
 
         active = detect_active_call_apps() if apps is None else apps
+        self.last_call_check = time.time()
+        self.call_checks += 1
+        self.last_seen_apps = list(active)
         signal = self._call_detector.update(active)
 
         if signal.ended_app and self.controller.state == PipelineState.RECORDING:
@@ -175,6 +187,7 @@ class MeetingDaemon:
                 self.controller,
                 config_path=self.config_path,
                 port=ui_port,
+                daemon=self,
             )
             panel_url = self._web_ui.start()
             print(f"[zabit] Kontrol paneli: {panel_url}")

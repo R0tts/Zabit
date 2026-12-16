@@ -205,6 +205,7 @@ class WindowsWASAPIRecorder:
         self.skipped_loopbacks: dict[str, str] = {}
         self.loopback_formats: dict[str, str] = {}
         self.side_files: dict[str, Path] = {}
+        self.mic_fallback: str | None = None
         self.channel_peaks: dict[str, int] = {}
         self.loopback_peaks: dict[str, int] = {}
         self._peak_mic = [0]
@@ -246,8 +247,29 @@ class WindowsWASAPIRecorder:
         default_mic = pa.get_device_info_by_index(int(wasapi_info["defaultInputDevice"]))
         default_speakers = pa.get_device_info_by_index(int(wasapi_info["defaultOutputDevice"]))
 
+        self.mic_fallback = None
         if self.mic_hint:
-            default_mic = _pick_device(pa, self.mic_hint, inputs_only=True) or default_mic
+            picked = _pick_device(pa, self.mic_hint, inputs_only=True)
+            if picked is None:
+                # Falling back is the right call: a pinned mic that disappeared
+                # (unplugged dock, renamed endpoint, a headset that took the
+                # name) must not cost the whole meeting. Doing it quietly is
+                # not: the fallback is exactly the device the pin was there to
+                # avoid, and with a Bluetooth headset connected that is its
+                # hands-free mic. The loopback hint raises here; this one says
+                # so in the CLI, in the notification and inside the note.
+                names = [
+                    str(pa.get_device_info_by_index(i)["name"])
+                    for i in range(pa.get_device_count())
+                    if int(pa.get_device_info_by_index(i).get("maxInputChannels", 0)) >= 1
+                ]
+                self.mic_fallback = (
+                    f"mic_device olarak {self.mic_hint!r} verildi ama eslesen giris aygiti yok; "
+                    f"varsayilan mikrofona dusuldu: {str(default_mic['name'])}. "
+                    f"Mevcut girisler: {', '.join(names) or '(hic yok)'}"
+                )
+            else:
+                default_mic = picked
 
         loopback_devs = _resolve_loopbacks(pa, default_speakers, self.loopback_hint)
 

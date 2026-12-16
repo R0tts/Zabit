@@ -225,3 +225,54 @@ def test_recording_health_is_reported_once(tmp_path: Path):
     assert ("Kayit Sorunu", "Kayit kolu dustu (mic: cihaz kayboldu)") in notifier.infos
     # Warned once; a toast every three seconds is noise, not information.
     assert controller.check_recording_health() is None
+
+
+# --- a pinned mic that vanished must not fall back quietly ------------------
+
+def test_describe_channel_levels_names_a_silent_mic_fallback():
+    """The fallback device is the one the pin existed to avoid, so it is named."""
+    from zabit.recorders.base import describe_channel_levels
+
+    class _Rec:
+        SILENCE_PEAK = 150
+        channel_peaks = {"mic": 9000, "system": 12000}
+        loopback_peaks = {"Speakers": 12000}
+        mic_fallback = (
+            "mic_device olarak 'Microphone Array' verildi ama eslesen giris aygiti yok; "
+            "varsayilan mikrofona dusuldu: Headset (AirPods Pro)"
+        )
+
+    text = describe_channel_levels(_Rec())
+    assert "[UYARI]" in text
+    assert "Headset (AirPods Pro)" in text
+    # No channel was silent, so the only warning is the fallback one.
+    assert "Sessiz kalan kanal" not in text
+
+
+def test_call_watch_leaves_a_heartbeat(tmp_path: Path):
+    """The watch must be observable from outside: a dead thread looks identical."""
+    cfg = _cfg(tmp_path, auto_start_calls=True)
+    controller = _controller(tmp_path, _FakeNotifier(), cfg, _FakeRecorder(tmp_path / "r.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    assert daemon.call_checks == 0
+    assert daemon.last_call_check == 0.0
+
+    daemon.call_watch_once(apps=["chrome.exe"])
+    assert daemon.call_checks == 1
+    assert daemon.last_call_check > 0
+    assert daemon.last_seen_apps == ["chrome.exe"]
+
+    daemon.call_watch_once(apps=[])
+    assert daemon.call_checks == 2
+    assert daemon.last_seen_apps == []
+
+
+def test_disabled_watch_leaves_no_heartbeat(tmp_path: Path):
+    """auto_detect_calls = false must read as "off", not as "alive and quiet"."""
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    controller = _controller(tmp_path, _FakeNotifier(), cfg, _FakeRecorder(tmp_path / "r.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    assert daemon.call_watch_once(apps=["Zoom.exe"]) == "kapali"
+    assert daemon.call_checks == 0

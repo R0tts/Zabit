@@ -37,6 +37,7 @@ class WebUIServer:
         host: str = "127.0.0.1",
         port: int = 8765,
         auth_fn: Callable[[Path, Path], Any] = authenticate_google_calendar,
+        daemon: Any = None,
     ) -> None:
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError("Web UI güvenlik gereği yalnızca 127.0.0.1 üzerinde dinleyebilir.")
@@ -46,6 +47,7 @@ class WebUIServer:
         self.host = host
         self.port = port
         self._auth_fn = auth_fn
+        self.daemon = daemon
         self.csrf_token = secrets.token_urlsafe(24)
 
         self._auth_lock = threading.Lock()
@@ -92,7 +94,16 @@ class WebUIServer:
             auth_error = self._auth_error
 
         last_rep = self.controller.last_report
+        watch: dict[str, Any] | None = None
+        if self.daemon is not None:
+            last = float(getattr(self.daemon, "last_call_check", 0.0) or 0.0)
+            watch = {
+                "checks": int(getattr(self.daemon, "call_checks", 0)),
+                "seconds_since_check": round(time.time() - last, 1) if last else None,
+                "seen_apps": list(getattr(self.daemon, "last_seen_apps", [])),
+            }
         return {
+            "call_watch": watch,
             "state": self.controller.state.value,
             "processing_stage": self.controller.processing_stage,
             "live_notes": self.controller.live_notes,
