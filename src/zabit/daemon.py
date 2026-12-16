@@ -33,7 +33,14 @@ class MeetingDaemon:
         self._notified_ids: set[str] = set()
         self._poll_thread: threading.Thread | None = None
         self._call_thread: threading.Thread | None = None
-        self._call_detector = CallDetector(sustained_seconds=float(cfg.recorder.call_detect_seconds))
+        self.last_processing_thread: threading.Thread | None = None
+        self._call_detector = CallDetector(
+            sustained_seconds=float(cfg.recorder.call_detect_seconds),
+            cooldown_seconds=float(cfg.recorder.call_cooldown_seconds),
+            release_seconds=float(cfg.recorder.call_release_seconds)
+            if cfg.recorder.auto_stop_calls
+            else 0.0,
+        )
         self._web_ui: WebUIServer | None = None
 
     def poll_once(self, *, now: datetime | None = None) -> int:
@@ -79,25 +86,64 @@ class MeetingDaemon:
                 print(f"[zabit] Takvim kontrol hatası: {exc}")
             self._stop_event.wait(interval)
 
+    def call_watch_once(self, *, apps: list[str] | None = None) -> str:
+        """One tick of the microphone watch; returns what it did.
+
+        Split out of the loop for the same reason `poll_once` exists on the
+        calendar side: the behaviour that matters here -- start without asking,
+        stop once the microphone stays released -- cannot be measured through a
+        thread that sleeps three seconds between ticks.
+        """
+        if self.controller.state == PipelineState.RECORDING:
+            self.controller.check_recording_health()
+        if not self.cfg.recorder.auto_detect_calls:
+            return "kapali"
+
+        active = detect_active_call_apps() if apps is None else apps
+        signal = self._call_detector.update(active)
+
+        if signal.ended_app and self.controller.state == PipelineState.RECORDING:
+            if self.cfg.recorder.auto_stop_calls:
+                # The grace window has already passed inside the detector, so
+                # this is a release that held, not a blink. Stopping here is what
+                # makes the summary arrive on its own: nobody has to remember to
+                # press stop, and a meeting nobody stopped kept recording until
+                # the day or the disk ran out.
+                self.controller.notifier.info(
+                    "Çağrı Bitti, Kayıt Durduruluyor",
+                    f"{signal.ended_app} mikrofonu bıraktı. Özet hazırlanıyor.",
+                )
+                # Kept so a caller can wait for the summary: the pipeline runs
+                # on its own thread, so "stopped" is not "note written".
+                self.last_processing_thread = self.controller.stop_and_process()
+                return "durduruldu"
+            self.controller.notifier.info(
+                "Çağrı Bitti Görünüyor",
+                f"{signal.ended_app} mikrofonu kapattı. Kaydı durdurup özetleyebilirsin.",
+            )
+            return "bildirildi"
+
+        if signal.started_app and self.controller.state == PipelineState.IDLE:
+            if self.cfg.recorder.auto_start_calls:
+                if self.controller.start_recording(title=f"Call ({signal.started_app})"):
+                    self._call_detector.mark_recording_call(signal.started_app)
+                    return "baslatildi"
+                return "baslatilamadi"
+            approved = self.controller.notifier.prompt_start_recording(
+                f"Aktif Çağrı ({signal.started_app})",
+                "şimdi",
+            )
+            if approved and self.controller.start_recording(title=f"Call ({signal.started_app})"):
+                self._call_detector.mark_recording_call(signal.started_app)
+                return "baslatildi"
+            return "atlandi"
+
+        return "degisiklik yok"
+
     def _call_watch_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                if self.cfg.recorder.auto_detect_calls:
-                    apps = detect_active_call_apps()
-                    signal = self._call_detector.update(apps)
-                    if signal.ended_app and self.controller.state == PipelineState.RECORDING:
-                        self.controller.notifier.info(
-                            "Çağrı Bitti Görünüyor",
-                            f"{signal.ended_app} mikrofonu kapattı. Kaydı durdurup özetleyebilirsin.",
-                        )
-                    elif signal.started_app and self.controller.state == PipelineState.IDLE:
-                        approved = self.controller.notifier.prompt_start_recording(
-                            f"Aktif Çağrı ({signal.started_app})",
-                            "şimdi",
-                        )
-                        if approved:
-                            if self.controller.start_recording(title=f"Call ({signal.started_app})"):
-                                self._call_detector.mark_recording_call(signal.started_app)
+                self.call_watch_once()
             except Exception as exc:
                 print(f"[zabit] Çağrı algılama hatası: {exc}")
             self._stop_event.wait(3.0)

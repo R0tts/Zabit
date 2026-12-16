@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import platform
+import shutil
 import threading
 from datetime import date
 from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+from zabit import _proc
 from zabit.calendar_watcher import CalendarEvent
 from zabit.config import AppConfig, ResolvedWhisper, default_data_dir
 from zabit.models import MeetingMetadata, Segment, SummaryResult
@@ -22,6 +26,29 @@ from zabit.retention import cleanup_old_recordings
 from zabit.summarizer import summarize_with_fallback
 from zabit.transcribers import create_transcriber, format_transcript, transcribe_audio
 from zabit.vault_writer import WriteReport, list_vault_projects, write_to_vault
+
+
+def open_document(path: Path) -> bool:
+    """Open a file with the desktop's default application.
+
+    Kept as one module-level function on purpose: it is the only place in the
+    package that puts a window on the user's screen, so it is also the only
+    thing a test has to replace. The first version called os.startfile straight
+    from the controller and the test suite opened its own temporary note in the
+    editor -- twelve editor processes for one green run.
+    """
+    try:
+        if platform.system().lower() == "windows":
+            os.startfile(str(path))  # noqa: S606 - our own note, our own path
+            return True
+        opener = shutil.which("xdg-open")
+        if not opener:
+            return False
+        _proc.popen([opener, str(path)])
+        return True
+    except Exception as exc:  # pragma: no cover - desktop integration path
+        print(f"[zabit] Dosya acilamadi ({path}): {exc}")
+        return False
 
 
 class PipelineState(str, Enum):
@@ -63,6 +90,7 @@ class PipelineController:
         self._last_error: str | None = None
         self._last_channel_levels: str = ""
         self._end_prompted = False
+        self._health_warned = False
 
     @property
     def state(self) -> PipelineState:
@@ -207,6 +235,7 @@ class PipelineController:
                 description=event.description if event else "",
             )
             self._end_prompted = False
+            self._health_warned = False
             self._last_error = None
             self._live_notes = ""
             self._processing_stage = ""
@@ -312,6 +341,7 @@ class PipelineController:
                     "Toplantı Notu Hazır",
                     f"{report.note_path.name}{via} (+{report.tasks_added} onay bekleyen görev)",
                 )
+                self.surface_note(report.note_path)
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)
@@ -329,6 +359,41 @@ class PipelineController:
 
         _worker()
         return None
+
+    def check_recording_health(self) -> str | None:
+        """Warn once if the running recording has stopped reaching the file.
+
+        The daemon polls this. Without it the only report of a dead capture arm
+        arrives at stop() -- which, in an unattended recording, is exactly the
+        moment the meeting is already over and gone.
+        """
+        with self._lock:
+            if self._state != PipelineState.RECORDING or self._recorder is None:
+                return None
+            if self._health_warned:
+                return None
+            rec = self._recorder
+        problem = getattr(rec, "health_problem", None)
+        if not problem:
+            return None
+        with self._lock:
+            self._health_warned = True
+        self.notifier.info("Kayit Sorunu", str(problem)[:200])
+        return str(problem)
+
+    def surface_note(self, note_path: Path) -> bool:
+        """Open the finished note in the default app, if configured to.
+
+        A toast is gone in five seconds, and the point of the daemon is that the
+        summary is waiting when the meeting ends -- not that a notification once
+        said it existed. Opening is best effort: the note is already written and
+        the tasks are already queued when this runs, so a failure here is
+        printed and swallowed instead of being reported as a pipeline failure.
+        """
+        mode = (self.cfg.general.surface_when_ready or "note").strip().lower()
+        if mode != "note":
+            return False
+        return open_document(note_path)
 
     def reprocess_recording(
         self,
@@ -391,6 +456,7 @@ class PipelineController:
                     "Toplantı Notu Hazır",
                     f"{report.note_path.name}{via} (+{report.tasks_added} onay bekleyen görev)",
                 )
+                self.surface_note(report.note_path)
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)

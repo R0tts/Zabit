@@ -81,6 +81,7 @@ def default_config_path() -> Path:
 class GeneralConfig:
     self_name: str = "Me"
     language: str = "en"
+    surface_when_ready: str = "note"  # "note" = open it | "notification" = toast only
 
 
 @dataclass(slots=True)
@@ -104,6 +105,10 @@ class RecorderConfig:
     retention_days: int = 14  # 0 = keep recordings forever
     auto_detect_calls: bool = True
     call_detect_seconds: int = 5
+    auto_start_calls: bool = True  # start without asking when a call app takes the mic
+    auto_stop_calls: bool = True  # stop and summarise once it gives the mic back
+    call_release_seconds: int = 90  # how long the mic must stay released before stopping
+    call_cooldown_seconds: int = 120  # minimum gap before the same app can trigger again
 
 
 @dataclass(slots=True)
@@ -237,6 +242,7 @@ class AppConfig:
             "general": {
                 "self_name": self.general.self_name,
                 "language": self.general.language,
+                "surface_when_ready": self.general.surface_when_ready,
             },
             "vault": {
                 "path": str(self.vault.path),
@@ -256,6 +262,10 @@ class AppConfig:
                 "retention_days": self.recorder.retention_days,
                 "auto_detect_calls": self.recorder.auto_detect_calls,
                 "call_detect_seconds": self.recorder.call_detect_seconds,
+                "auto_start_calls": self.recorder.auto_start_calls,
+                "auto_stop_calls": self.recorder.auto_stop_calls,
+                "call_release_seconds": self.recorder.call_release_seconds,
+                "call_cooldown_seconds": self.recorder.call_cooldown_seconds,
             },
             "whisper": whisper_tbl,
             "calendar": {
@@ -303,6 +313,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         general=GeneralConfig(
             self_name=str(gen_raw.get("self_name", "Me")),
             language=str(gen_raw.get("language", "en")),
+            surface_when_ready=str(gen_raw.get("surface_when_ready", "note")),
         ),
         vault=VaultConfig(
             path=Path(vault_raw.get("path", str(Path.home() / "Documents" / "Notes"))).expanduser(),
@@ -322,6 +333,10 @@ def load_config(path: Path | None = None) -> AppConfig:
             retention_days=int(rec_raw.get("retention_days", 14)),
             auto_detect_calls=bool(rec_raw.get("auto_detect_calls", True)),
             call_detect_seconds=max(2, int(rec_raw.get("call_detect_seconds", 5))),
+            auto_start_calls=bool(rec_raw.get("auto_start_calls", True)),
+            auto_stop_calls=bool(rec_raw.get("auto_stop_calls", True)),
+            call_release_seconds=max(10, int(rec_raw.get("call_release_seconds", 90))),
+            call_cooldown_seconds=max(10, int(rec_raw.get("call_cooldown_seconds", 120))),
         ),
         whisper=WhisperConfig(
             backend=str(wh_raw.get("backend", "local")),
