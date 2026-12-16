@@ -12,7 +12,7 @@ import pytest
 
 from zabit import _tools
 from zabit.recorders.base import describe_channel_levels
-from zabit.recorders.windows_wasapi import _resolve_loopback
+from zabit.recorders.windows_wasapi import _resolve_loopbacks
 
 
 class _Recorder:
@@ -94,7 +94,7 @@ def test_describe_channel_levels_is_empty_for_recorders_that_do_not_measure():
     assert describe_channel_levels(_NoLevels()) == ""
 
 
-def test_resolve_loopback_follows_the_default_output_without_a_hint():
+def test_resolve_loopbacks_puts_the_default_output_first():
     speakers = {"name": "Speakers (Intel Smart Sound)", "isLoopbackDevice": False}
     pa = _FakePyAudio(
         [
@@ -102,10 +102,10 @@ def test_resolve_loopback_follows_the_default_output_without_a_hint():
             {"name": "Speakers (Intel Smart Sound) [Loopback]"},
         ]
     )
-    assert _resolve_loopback(pa, speakers, None)["name"] == "Speakers (Intel Smart Sound) [Loopback]"
+    assert _resolve_loopbacks(pa, speakers, None)[0]["name"] == "Speakers (Intel Smart Sound) [Loopback]"
 
 
-def test_resolve_loopback_honours_a_hint_for_a_non_default_device():
+def test_resolve_loopbacks_honours_a_hint_by_pinning_one_device():
     """The user may listen on a device that is not the Windows default output.
 
     Recording the default one then captures silence with nothing raised, which
@@ -118,15 +118,15 @@ def test_resolve_loopback_honours_a_hint_for_a_non_default_device():
             {"name": "Speakers (Intel Smart Sound) [Loopback]"},
         ]
     )
-    assert _resolve_loopback(pa, speakers, "AirPods")["name"] == "Headphones (AirPods Pro) [Loopback]"
+    assert _resolve_loopbacks(pa, speakers, "AirPods")[0]["name"] == "Headphones (AirPods Pro) [Loopback]"
 
 
-def test_resolve_loopback_raises_on_a_hint_that_matches_nothing():
+def test_resolve_loopbacks_raises_on_a_hint_that_matches_nothing():
     """A typo must not silently record the wrong device for a whole meeting."""
     speakers = {"name": "Speakers", "isLoopbackDevice": False}
     pa = _FakePyAudio([{"name": "Headphones (AirPods Pro) [Loopback]"}])
     with pytest.raises(RuntimeError) as exc:
-        _resolve_loopback(pa, speakers, "Yok Boyle Aygit")
+        _resolve_loopbacks(pa, speakers, "Yok Boyle Aygit")
     assert "AirPods" in str(exc.value), "the error must list what is available"
 
 

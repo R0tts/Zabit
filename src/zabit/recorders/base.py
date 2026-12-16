@@ -11,7 +11,6 @@ from typing import Any, Protocol
 
 from zabit.config import default_data_dir
 from zabit.vault_writer import slugify
-import math
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +76,17 @@ def describe_channel_levels(recorder: Any) -> str:
         if peak < threshold:
             silent.append(label)
     line = "Kanal tepe seviyeleri: " + ", ".join(parts)
+    per_device = getattr(recorder, "loopback_peaks", None) or {}
+    if len(per_device) > 1:
+        # Every output device is captured and summed, so the "system" peak above is
+        # the loudest of them. Listing each one separately shows which output the
+        # audio actually came through, without calling the idle ones a fault: an
+        # unused output is silent by definition and must not raise a warning.
+        detail = ", ".join(
+            f"{name}: {'-inf' if peak <= 0 else format(20 * math.log10(peak / 32767), '.0f')} dBFS"
+            for name, peak in per_device.items()
+        )
+        line += "\n      Yakalanan cikislar: " + detail
     if silent:
         line += (
             "\n[UYARI] Sessiz kalan kanal: "

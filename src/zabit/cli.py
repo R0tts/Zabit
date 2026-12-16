@@ -230,6 +230,10 @@ def _cmd_record(args: argparse.Namespace) -> int:
     if mic_name or loopback_name:
         print(f"      Mikrofon    : {mic_name or '(varsayılan)'}")
         print(f"      Sistem sesi : {loopback_name or '(varsayılan)'}")
+    for name, side in (getattr(recorder, "side_files", None) or {}).items():
+        print(f"      Ek cikis    : {name} -> {side.name}")
+    for name, why in (getattr(recorder, "skipped_loopbacks", None) or {}).items():
+        print(f"      [ATLANDI]   : {name} ({why})")
 
     try:
         if args.duration and args.duration > 0:
