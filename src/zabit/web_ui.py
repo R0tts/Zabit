@@ -27,6 +27,12 @@ from zabit.web_page import render_dashboard_html
 HARDWARE_CACHE_SECONDS = 30.0
 
 
+# How much of an unwanted request body is read before the connection is let
+# go: enough to cover the panel's own requests, far below the 256 KiB the JSON
+# reader accepts, so a huge body is refused rather than absorbed.
+_MAX_DRAIN_BYTES = 1024 * 1024
+
+
 class _SingleInstanceHTTPServer(ThreadingHTTPServer):
     """HTTP server that refuses to share its port with a second daemon.
 
@@ -443,7 +449,47 @@ class WebUIServer:
             def log_message(self, _format: str, *_args: Any) -> None:  # pragma: no cover - quiet server
                 return
 
+            # Set once this request's body has been read, so draining it a
+            # second time cannot swallow the next request on the connection.
+            _body_read = False
+
+            def handle_one_request(self) -> None:  # pragma: no cover - per-request reset
+                self._body_read = False
+                super().handle_one_request()
+
+            def _drain_request_body(self) -> None:
+                """Read and discard a request body nobody asked for.
+
+                A reply written while the request body still sits unread in the
+                socket makes the kernel send RST instead of FIN when the
+                connection closes, and the client loses the reply it was in the
+                middle of reading. Measured on 28 Dec: a CSRF rejection whose
+                request carried a body failed five times in forty with
+                `WinError 10053`, and the same rejection with an empty body
+                failed none in forty. The user-visible cost is not the test: a
+                panel holding a stale token got a transport error instead of
+                "Geçersiz CSRF token", which is exactly when the message is
+                needed.
+                """
+                if self._body_read:
+                    return
+                self._body_read = True
+                try:
+                    kalan = int(self.headers.get("Content-Length", "0") or 0)
+                except ValueError:
+                    return
+                # A cap, because a rejected request is not owed unlimited
+                # reading; past it the connection closes hard, which is the
+                # right answer to a body that large.
+                kalan = min(kalan, _MAX_DRAIN_BYTES)
+                while kalan > 0:
+                    parca = self.rfile.read(min(65536, kalan))
+                    if not parca:
+                        break
+                    kalan -= len(parca)
+
             def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+                self._drain_request_body()
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -473,6 +519,7 @@ class WebUIServer:
                     return {}
                 if length > 256 * 1024:
                     raise ValueError("İstek gövdesi çok büyük.")
+                self._body_read = True
                 raw = self.rfile.read(length).decode("utf-8")
                 data = json.loads(raw) if raw.strip() else {}
                 if not isinstance(data, dict):
