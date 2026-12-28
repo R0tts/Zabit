@@ -345,3 +345,83 @@ def test_meters_say_silent_when_nothing_was_measured():
     assert bos["mic"]["weak"] is False, "olculmemis kanal zayif sayilmamali"
     # An object that measures nothing at all gives no meter to draw.
     assert channel_meters(object()) == {}
+
+
+def test_a_side_file_that_caught_nothing_is_discarded(tmp_path):
+    """Two empty WAVs per meeting, on every machine with more than one output.
+
+    Windows exposes a loopback device per output device, so a laptop with a
+    headset, speakers and a monitor writes two 44-byte files on every single
+    recording. Measured 28 Dec: both existed next to a real 175 MB recording.
+    The one that carried sound must survive; this is decided by the measured
+    peak, not by file size, because a device can be quiet without being empty.
+    """
+    from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+    rec = WindowsWASAPIRecorder.__new__(WindowsWASAPIRecorder)
+    sessiz = tmp_path / "toplanti.cikis2.wav"
+    dolu = tmp_path / "toplanti.cikis3.wav"
+    for y in (sessiz, dolu):
+        y.write_bytes(b"RIFF" + b"\0" * 40)
+
+    rec.side_files = {"Monitor": sessiz, "Hoparlor": dolu}
+    rec._frozen_loopback_peaks = {
+        "Monitor": 0,
+        "Hoparlor": WindowsWASAPIRecorder.SILENCE_PEAK + 500,
+    }
+
+    atilan = rec._discard_silent_side_files()
+
+    assert atilan == [sessiz]
+    assert not sessiz.exists(), "sessiz yan dosya silinmedi"
+    assert dolu.exists(), "ses tasiyan yan dosya silindi"
+    assert "Monitor" not in rec.side_files, "silinen dosya listede kaldi"
+    assert rec.side_files["Hoparlor"] == dolu
+
+
+def test_a_side_file_just_above_the_threshold_is_kept(tmp_path):
+    """The boundary itself: at the threshold the device counted as audible."""
+    from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+    rec = WindowsWASAPIRecorder.__new__(WindowsWASAPIRecorder)
+    sinirda = tmp_path / "toplanti.cikis2.wav"
+    sinirda.write_bytes(b"RIFF" + b"\0" * 40)
+    rec.side_files = {"Sinirda": sinirda}
+    rec._frozen_loopback_peaks = {"Sinirda": WindowsWASAPIRecorder.SILENCE_PEAK}
+
+    assert rec._discard_silent_side_files() == []
+    assert sinirda.exists()
+
+
+def test_the_sweep_drops_empty_side_files_but_spares_real_recordings(tmp_path):
+    """Second layer: what the recorder could not delete, a later run does.
+
+    The dangerous mistake here is deleting a real recording, so this checks the
+    rule from both sides: a `.cikisN.wav` that is only a header goes, and
+    anything else stays, including a `.cikisN.wav` that actually holds audio
+    and a main recording that happens to be tiny.
+    """
+    from zabit.retention import discard_empty_side_files
+
+    bos = tmp_path / "2026-12-28_10-00-00-toplanti.cikis2.wav"
+    bos.write_bytes(b"RIFF" + b"\0" * 40)
+    dolu_yan = tmp_path / "2026-12-28_10-00-00-toplanti.cikis3.wav"
+    dolu_yan.write_bytes(b"RIFF" + b"\0" * 4096)
+    ana = tmp_path / "2026-12-28_10-00-00-toplanti.wav"
+    ana.write_bytes(b"RIFF" + b"\0" * 40)  # kucuk ama ANA kayit
+    transkript = tmp_path / "2026-12-28_10-00-00-toplanti.txt"
+    transkript.write_text("x", encoding="utf-8")
+
+    atilan = discard_empty_side_files(tmp_path)
+
+    assert atilan == [bos]
+    assert not bos.exists()
+    assert dolu_yan.exists(), "ses tasiyan yan dosya silindi"
+    assert ana.exists(), "ANA kayit silindi"
+    assert transkript.exists()
+
+
+def test_the_sweep_ignores_a_folder_that_is_not_there(tmp_path):
+    from zabit.retention import discard_empty_side_files
+
+    assert discard_empty_side_files(tmp_path / "olmayan") == []

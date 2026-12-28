@@ -26,7 +26,7 @@ from zabit.recorders import (
     describe_channel_levels,
 )
 from zabit import datastore
-from zabit.retention import cleanup_old_recordings
+from zabit.retention import cleanup_old_recordings, discard_empty_side_files
 from zabit.summarizer import summarize_with_fallback
 from zabit.transcribers import create_transcriber, format_transcript, transcribe_audio
 from zabit.vault_writer import WriteReport, list_vault_projects, write_to_vault
@@ -440,10 +440,11 @@ class PipelineController:
                     f"not yazildi: {metadata.title} -> {report.note_path}",
                 )
 
-                cleanup_old_recordings(
-                    self.cfg.data_subdir(datastore.RECORDINGS),
-                    self.cfg.recorder.retention_days,
-                )
+                kayitlar = self.cfg.data_subdir(datastore.RECORDINGS)
+                cleanup_old_recordings(kayitlar, self.cfg.recorder.retention_days)
+                # Independent of retention_days: an empty extra-output file is
+                # never worth keeping, not even for a day.
+                discard_empty_side_files(kayitlar)
 
                 with self._lock:
                     self._last_report = report

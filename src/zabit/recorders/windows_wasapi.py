@@ -714,6 +714,42 @@ class WindowsWASAPIRecorder:
                 return f"Kayit {int(idle)} saniyedir dosyaya hic yazmadi"
         return None
 
+    def _discard_silent_side_files(self) -> list[Path]:
+        """Delete the extra output files that caught nothing.
+
+        Windows exposes one loopback device per output, so a machine with a
+        headset, speakers and a monitor produces two extra WAVs on every single
+        recording, each a 44-byte header and nothing else. They are never
+        useful (a device that caught no audio has nothing to transcribe) and
+        they accumulate a pair per meeting next to the real recordings.
+
+        The peaks frozen just above say which device actually carried sound, so
+        this reads the measurement rather than the file size: a device can be
+        quiet without being empty, and a file can be large and silent.
+        """
+        atilan: list[Path] = []
+        for ad, yol in list(self.side_files.items()):
+            tepe = self._frozen_loopback_peaks.get(ad, 0)
+            if tepe >= self.SILENCE_PEAK:
+                continue
+            # Retried, because the handle is not always free the instant the
+            # writer thread is joined: measured 28 Dec, the same deletion
+            # worked in two runs and silently failed in a third. Whatever still
+            # escapes is swept by `discard_empty_side_files` on a later run, so
+            # a locked file costs a few kilobytes and not a leak.
+            for deneme in range(3):
+                try:
+                    if yol.exists():
+                        yol.unlink()
+                        atilan.append(yol)
+                    self.side_files.pop(ad, None)
+                    break
+                except OSError:
+                    if deneme == 2:
+                        break
+                    time.sleep(0.15)
+        return atilan
+
     def stop(self) -> Path:
         if self._output_path is None:
             raise RuntimeError("Aktif bir kayit yok.")
@@ -744,6 +780,7 @@ class WindowsWASAPIRecorder:
         self._frozen_loopback_peaks = {
             name: box[0] for name, box in zip(self._sys_names, self._sys_peaks)
         }
+        self._discard_silent_side_files()
 
         # PortAudio is torn down only after every reader has left stream.read().
         # Terminating while a reader is still inside native code corrupted the
