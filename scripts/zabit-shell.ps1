@@ -51,9 +51,28 @@ function Get-ZabitAyar {
         Port       = $port
         OtoDaemon  = $otoDaemon
         Tepsi      = if ($e.ContainsKey('ZABIT_TRAY')) { $e['ZABIT_TRAY'] -ne '0' } else { $false }
-        Kayitlar   = if ($e['ZABIT_RECORDINGS']) { $e['ZABIT_RECORDINGS'] } else { Join-Path $env:LOCALAPPDATA 'zabit\recordings' }
+        Kayitlar   = Get-ZabitKayitDizini -Env $e -Config $config
         Alias      = if ($e['ZABIT_ALIAS']) { $e['ZABIT_ALIAS'] } else { 'zb' }
     }
+}
+
+function Get-ZabitKayitDizini {
+    <#  Kayitlarin yeri Python tarafinda config.toml'daki `general.data_dir`
+        ile belirleniyor. Kabuk ayri bir varsayilan tutarsa ikisi sessizce
+        ayrisir: `zb kurtar` bos klasore bakip "islenmemis kayit yok" der,
+        oysa kayitlar oteki klasorde durur. O yuzden burada da ayni dosya
+        okunuyor; .env'deki ZABIT_RECORDINGS yine her ikisini de ezer.  #>
+    param([hashtable]$Env, [string]$Config)
+    if ($Env['ZABIT_RECORDINGS']) { return $Env['ZABIT_RECORDINGS'] }
+    if ($Config -and (Test-Path $Config)) {
+        $satir = Select-String -Path $Config -Pattern '^\s*data_dir\s*=\s*"([^"]+)"' -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+        if ($satir) {
+            $veri = $satir.Matches[0].Groups[1].Value
+            if ($veri.Trim()) { return (Join-Path $veri 'recordings') }
+        }
+    }
+    return (Join-Path $env:LOCALAPPDATA 'zabit\recordings')
 }
 
 function Repair-ZabitRuntime {
@@ -133,6 +152,21 @@ function Start-ZabitDaemon {
 # remind_every_minutes): o kol cagri kayitlarini da kapsiyor, kabuk ise yalniz
 # kendi baslattigi kaydi gorebiliyordu, ve bir surec eksik.
 
+function Test-ZabitTranskript {
+    <#  Bu kaydin transkripti var mi? Iki yere de bakilir: 28 Aralik'tan once
+        transkript sesin yaninda `<ad>.wav.transcript.txt` olarak dururdu,
+        simdi `<veri>/transcripts/<ad>.txt` altinda. Eski yerdeki dosya hala
+        gecerlidir, yoksa tasima bir saatlik kaydi yeniden yazdirtir.
+
+        Ayni mantik Python tarafinda `zabit.datastore.transcript_path` icinde
+        duruyor; ikisi ayrisirsa `zb durum` ile daemon'un oksuz sayisi
+        catisir, o yuzden ikisi birlikte degistirilir.  #>
+    param($Ayar, $Ses)
+    if (Test-Path ($Ses.FullName + '.transcript.txt')) { return $true }
+    $yeni = Join-Path (Split-Path -Parent $Ayar.Kayitlar) ('transcripts\' + [IO.Path]::GetFileNameWithoutExtension($Ses.Name) + '.txt')
+    return (Test-Path $yeni)
+}
+
 function Get-ZabitOksuz {
     <#  Islenmemis kayitlar: yaninda .transcript.txt olmayan .wav dosyalari.
         Daemon olurse ya da makine yeniden baslarsa kayit dosyasi kalir ama ozet
@@ -148,7 +182,7 @@ function Get-ZabitOksuz {
     Get-ChildItem -Path $Ayar.Kayitlar -Filter '*.wav' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch '\.cikis[0-9]+\.wav$' -and $_.Length -gt 1024 } |
         Where-Object { -not $Aktif -or $_.FullName -ne $Aktif } |
-        Where-Object { -not (Test-Path ($_.FullName + '.transcript.txt')) } |
+        Where-Object { -not (Test-ZabitTranskript -Ayar $Ayar -Ses $_) } |
         Sort-Object LastWriteTime
 }
 

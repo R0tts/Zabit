@@ -600,8 +600,10 @@ def test_an_empty_transcript_is_still_recorded_as_a_result(tmp_path: Path, opene
     if th is not None:
         th.join(timeout=20)
     assert controller.last_error is not None, "bos transkript hata olarak bildirilmeliydi"
-    onbellek = ses.with_suffix(ses.suffix + ".transcript.txt")
-    assert onbellek.exists(), "bos transkript hic kaydedilmedi"
+    from zabit import datastore
+
+    onbellek = datastore.transcript_path(ses, cfg.resolve_data_dir())
+    assert onbellek.exists(), f"bos transkript hic kaydedilmedi ({onbellek})"
     assert daemon.scan_unprocessed_recordings(ses.parent) == [], "kayit hala oksuz gorunuyor"
 
     # A second attempt must not transcribe the same silence again.

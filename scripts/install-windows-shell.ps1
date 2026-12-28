@@ -52,7 +52,10 @@ $yeniDegerler = [ordered]@{
     ZABIT_ALIAS       = $Alias
     ZABIT_AUTO_DAEMON = '1'
     ZABIT_TRAY        = '0'
-    ZABIT_RECORDINGS  = (Join-Path $env:LOCALAPPDATA 'zabit\recordings')
+    # ZABIT_RECORDINGS yazilmiyor: kayitlarin yeri config.toml'daki
+    # general.data_dir ile belirleniyor ve iki kaynak tutmak ikisini sessizce
+    # ayristirir (olculdu 28 Ara: .env eski yolu sabitleyince `zb kurtar` bos
+    # klasore bakti). Baska bir yer gerekiyorsa anahtar elle eklenebilir.
 }
 
 $satirlar = if (Test-Path $EnvPath) { @(Get-Content $EnvPath -Encoding UTF8) } else { @() }

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from zabit.calendar_watcher import GoogleCalendarWatcher, find_due_events
 from zabit.call_detector import CallDetector, detect_active_call_apps
+from zabit import datastore
 from zabit.config import AppConfig, default_data_dir
 from zabit.controller import PipelineController, PipelineState
 from zabit.tray_ui import run_tray
@@ -92,8 +93,15 @@ class MeetingDaemon:
             try:
                 self.poll_once()
             except Exception as exc:
-                print(f"[zabit] Takvim kontrol hatası: {exc}")
+                self._say(f"Takvim kontrol hatası: {exc}")
             self._stop_event.wait(interval)
+
+    def _say(self, mesaj: str) -> None:
+        """Print and keep. The console scrolls away and a toast leaves nothing;
+        what the daemon did between a start and a note was unmeasurable after
+        the fact, which is why the dated log exists."""
+        print(f"[zabit] {mesaj}")
+        datastore.append_log(self.cfg.resolve_data_dir(), mesaj)
 
     def enforce_recording_limits(self) -> str:
         """Stop or warn about a recording that has run too long.
@@ -115,7 +123,7 @@ class MeetingDaemon:
         if limit > 0 and elapsed >= limit:
             # Printed as well as notified: a toast leaves no trace to measure
             # afterwards, and this is the arm that ends somebody's meeting.
-            print(f"[zabit] Kayıt süresi doldu ({int(elapsed)} dk), durduruluyor ve özetleniyor.")
+            self._say(f"Kayıt süresi doldu ({int(elapsed)} dk), durduruluyor ve özetleniyor.")
             self.controller.notifier.info(
                 "Kayıt Süresi Doldu",
                 f"{int(elapsed)} dakika sonra kayıt durduruluyor, özet hazırlanıyor.",
@@ -130,7 +138,7 @@ class MeetingDaemon:
             due = int(elapsed // remind) * remind
             if self.controller.mark_recording_reminder(due):
                 kalan = f", sınıra {max(0, limit - due)} dakika" if limit > 0 else ""
-                print(f"[zabit] Kayıt {due} dakikadır sürüyor{kalan}.")
+                self._say(f"Kayıt {due} dakikadır sürüyor{kalan}.")
                 self.controller.notifier.info(
                     "Kayıt Sürüyor",
                     f"{due} dakikadır kayıttasın{kalan}.",
@@ -154,10 +162,11 @@ class MeetingDaemon:
         was eleven minutes behind while the file itself grew every second. The
         pipeline knows which file it holds, so that is what gets excluded.
         """
-        base = recordings_dir or (default_data_dir() / "recordings")
+        base = recordings_dir or self.cfg.data_subdir(datastore.RECORDINGS)
         if not base.is_dir():
             return []
         aktif = self.controller.active_recording_path
+        veri_dizini = self.cfg.resolve_data_dir()
         orphans: list[Path] = []
         for entry in sorted(base.glob("*.wav")):
             if entry.name.endswith(tuple(f".cikis{n}.wav" for n in range(2, 10))):
@@ -170,7 +179,7 @@ class MeetingDaemon:
                 continue
             if bilgi.st_size <= 1024:
                 continue
-            if entry.with_suffix(entry.suffix + ".transcript.txt").exists():
+            if datastore.transcript_path(entry, veri_dizini).exists():
                 continue
             orphans.append(entry)
         return orphans
@@ -185,7 +194,7 @@ class MeetingDaemon:
             "İşlenmemiş Kayıt Var",
             f"{len(orphans)} kayıt özetlenmemiş (en yenisi {newest.name}). Panelden yeniden işleyebilirsin.",
         )
-        print(f"[zabit] İşlenmemiş {len(orphans)} kayıt var: {newest.name}")
+        self._say(f"İşlenmemiş {len(orphans)} kayıt var: {newest.name}")
         return len(orphans)
 
     def call_watch_once(self, *, apps: list[str] | None = None) -> str:
@@ -268,7 +277,7 @@ class MeetingDaemon:
             try:
                 self.call_watch_once()
             except Exception as exc:
-                print(f"[zabit] Çağrı algılama hatası: {exc}")
+                self._say(f"Çağrı algılama hatası: {exc}")
             self._stop_event.wait(3.0)
 
     def start_background_poller(self) -> None:
@@ -307,7 +316,7 @@ class MeetingDaemon:
                 daemon=self,
             )
             panel_url = self._web_ui.start()
-            print(f"[zabit] Kontrol paneli: {panel_url}")
+            self._say(f"Kontrol paneli: {panel_url}")
 
         self.report_unprocessed_recordings()
 

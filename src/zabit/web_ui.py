@@ -68,7 +68,9 @@ class WebUIServer:
             raise ValueError("Web UI güvenlik gereği yalnızca 127.0.0.1 üzerinde dinleyebilir.")
         self.controller = controller
         self.config_path = config_path or default_config_path()
-        self.recordings_dir = recordings_dir or (default_data_dir() / "recordings")
+        self.recordings_dir = recordings_dir or (
+            controller.cfg.resolve_data_dir() / "recordings"
+        )
         self.host = host
         self.port = port
         self._auth_fn = auth_fn

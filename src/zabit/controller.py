@@ -25,6 +25,7 @@ from zabit.recorders import (
     channel_meters,
     describe_channel_levels,
 )
+from zabit import datastore
 from zabit.retention import cleanup_old_recordings
 from zabit.summarizer import summarize_with_fallback
 from zabit.transcribers import create_transcriber, format_transcript, transcribe_audio
@@ -312,7 +313,9 @@ class PipelineController:
 
             rec = self._recorder_factory(self.cfg)
             meeting_title = (event.title if event else title) or "Manuel Toplantı"
-            out_path = default_recording_path(meeting_title, ext=".wav")
+            out_path = default_recording_path(
+                meeting_title, ext=".wav", data_dir=self.cfg.resolve_data_dir()
+            )
             session = rec.start(out_path)
 
             self._recorder = rec
@@ -400,13 +403,9 @@ class PipelineController:
                 # forever; `zb kurtar` would transcribe it again and fail again.
                 # A transcript that was produced and came out empty is a result,
                 # not a missing step.
-                transcript_cache = audio_path.with_suffix(audio_path.suffix + ".transcript.txt")
                 # Empty on purpose when nothing was said: a placeholder line
                 # would read as a real transcript on the next run.
-                try:
-                    transcript_cache.write_text(transcript, encoding="utf-8")
-                except OSError:
-                    pass
+                datastore.write_transcript(audio_path, transcript, self.cfg.resolve_data_dir())
 
                 if not transcript.strip():
                     raise RuntimeError("Transkript boş çıktı; ses kaydı konuşma içermiyor olabilir.")
@@ -425,9 +424,24 @@ class PipelineController:
                     transcript,
                     language=self.cfg.general.language,
                 )
+                # A dated copy next to the run's other artefacts: the vault is
+                # the note's home, but a note moved, renamed or edited by hand
+                # can no longer be compared against what was produced.
+                datastore.write_summary_copy(
+                    self.cfg.resolve_data_dir(),
+                    title=metadata.title,
+                    markdown=summary.summary_markdown,
+                    note_path=report.note_path,
+                )
+                # Which meeting ended up in which note is the question the log
+                # is asked weeks later, when the note has been renamed or moved.
+                datastore.append_log(
+                    self.cfg.resolve_data_dir(),
+                    f"not yazildi: {metadata.title} -> {report.note_path}",
+                )
 
                 cleanup_old_recordings(
-                    default_data_dir() / "recordings",
+                    self.cfg.data_subdir(datastore.RECORDINGS),
                     self.cfg.recorder.retention_days,
                 )
 
@@ -531,7 +545,7 @@ class PipelineController:
 
         def _worker() -> None:
             try:
-                transcript_cache = audio_path.with_suffix(audio_path.suffix + ".transcript.txt")
+                transcript_cache = datastore.transcript_path(audio_path, self.cfg.resolve_data_dir())
                 if transcript_cache.exists():
                     transcript = transcript_cache.read_text(encoding="utf-8")
                 else:
@@ -549,10 +563,9 @@ class PipelineController:
                     # orphan scan never stops reporting it. The file stays
                     # empty on purpose: a placeholder line would come back as a
                     # non-empty transcript on the next run and be summarised.
-                    try:
-                        transcript_cache.write_text(transcript, encoding="utf-8")
-                    except OSError:
-                        pass
+                    datastore.write_transcript(
+                        audio_path, transcript, self.cfg.resolve_data_dir()
+                    )
 
                 if not transcript.strip():
                     raise RuntimeError("Transkript boş çıktı.")
@@ -565,6 +578,21 @@ class PipelineController:
                     summary,
                     transcript,
                     language=self.cfg.general.language,
+                )
+                # A dated copy next to the run's other artefacts: the vault is
+                # the note's home, but a note moved, renamed or edited by hand
+                # can no longer be compared against what was produced.
+                datastore.write_summary_copy(
+                    self.cfg.resolve_data_dir(),
+                    title=metadata.title,
+                    markdown=summary.summary_markdown,
+                    note_path=report.note_path,
+                )
+                # Which meeting ended up in which note is the question the log
+                # is asked weeks later, when the note has been renamed or moved.
+                datastore.append_log(
+                    self.cfg.resolve_data_dir(),
+                    f"not yazildi: {metadata.title} -> {report.note_path}",
                 )
 
                 with self._lock:

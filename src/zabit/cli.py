@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 import time
 import webbrowser
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Sequence
 
 from zabit.calendar_watcher import authenticate_google_calendar
+from zabit import datastore
 from zabit.config import (
     WHISPER_PROFILES,
     AppConfig,
@@ -222,7 +224,11 @@ def _cmd_record(args: argparse.Namespace) -> int:
         cfg.recorder.backend = args.recorder
 
     recorder = create_recorder(cfg.recorder)
-    out_path = Path(args.output).expanduser() if args.output else default_recording_path(args.title, ext=".wav")
+    out_path = (
+        Path(args.output).expanduser()
+        if args.output
+        else default_recording_path(args.title, ext=".wav", data_dir=cfg.resolve_data_dir())
+    )
     session = recorder.start(out_path)
     print(f"Kayıt başladı: backend={session.backend}, kanal={session.channels}, hedef={session.output_path}")
     mic_name = getattr(recorder, "selected_mic", None)
@@ -320,6 +326,14 @@ def _cmd_toggle(args: argparse.Namespace) -> int:
     cfg_path = Path(args.config).expanduser() if args.config else default_config_path()
     action = toggle_running_daemon(cfg_path.parent, title=args.title)
     print(f"zabit toggle: {action}")
+    # The start and the stop are the two moments the log is actually asked
+    # about afterwards ("when did this meeting begin?"), and neither leaves a
+    # trace anywhere else: the console scrolls away and the note only carries
+    # the summariser's own timestamps.
+    with contextlib.suppress(Exception):
+        cfg = load_config(cfg_path)
+        baslik = f" ({args.title})" if getattr(args, "title", None) else ""
+        datastore.append_log(cfg.resolve_data_dir(), f"toggle: {action}{baslik}")
     return 0
 
 

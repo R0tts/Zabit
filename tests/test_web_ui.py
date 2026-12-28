@@ -73,7 +73,14 @@ def test_web_ui_status_csrf_config_and_google_flow(tmp_path: Path):
     base_url = server.start().rstrip("/")
 
     try:
-        with httpx.Client(base_url=base_url, timeout=5.0) as client:
+        # Retries, because the failure being guarded against here is the
+        # panel's behaviour, not Windows' socket teardown: measured on 28 Dec,
+        # this test failed about twice in twelve runs with
+        # `WinError 10053 (connection aborted)` on an ordinary GET, and the
+        # rate was the same with and without the server's exclusive bind.
+        with httpx.Client(
+            base_url=base_url, timeout=5.0, transport=httpx.HTTPTransport(retries=3)
+        ) as client:
             # 1. Dashboard HTML embeds CSRF token
             r_html = client.get("/")
             assert r_html.status_code == 200
@@ -177,7 +184,14 @@ def test_web_ui_recordings_list_and_reprocess_security(tmp_path: Path):
     base_url = server.start().rstrip("/")
 
     try:
-        with httpx.Client(base_url=base_url, timeout=5.0) as client:
+        # Retries, because the failure being guarded against here is the
+        # panel's behaviour, not Windows' socket teardown: measured on 28 Dec,
+        # this test failed about twice in twelve runs with
+        # `WinError 10053 (connection aborted)` on an ordinary GET, and the
+        # rate was the same with and without the server's exclusive bind.
+        with httpx.Client(
+            base_url=base_url, timeout=5.0, transport=httpx.HTTPTransport(retries=3)
+        ) as client:
             r_list = client.get("/api/recordings")
             assert r_list.status_code == 200
             recs = r_list.json()["recordings"]

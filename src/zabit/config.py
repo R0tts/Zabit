@@ -82,6 +82,12 @@ class GeneralConfig:
     self_name: str = "Me"
     language: str = "en"
     surface_when_ready: str = "note"  # "note" = open it | "notification" = toast only
+    # Where recordings, transcripts, summaries and logs live. Empty means the
+    # OS data directory (%LOCALAPPDATA%\zabit on Windows), which keeps the repo
+    # clean. Point it inside a checkout to keep everything in one place; that
+    # directory then has to be in .gitignore, and `git clean -xdf` will delete
+    # it, so it is a choice and not the default.
+    data_dir: str = ""
 
 
 @dataclass(slots=True)
@@ -185,6 +191,17 @@ class AppConfig:
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
 
+    def resolve_data_dir(self) -> Path:
+        """The configured data directory, or the OS default when unset."""
+        ham = (self.general.data_dir or "").strip()
+        return Path(ham).expanduser() if ham else default_data_dir()
+
+    def data_subdir(self, name: str) -> Path:
+        """One of the data directory's folders, created on first use."""
+        yol = self.resolve_data_dir() / name
+        yol.mkdir(parents=True, exist_ok=True)
+        return yol
+
     def resolve_whisper(self, gpu: GpuInfo | None = None, detect_gpu: bool = True) -> ResolvedWhisper:
         """Resolve profile + explicit overrides into concrete Whisper runtime settings."""
         w = self.whisper
@@ -254,6 +271,7 @@ class AppConfig:
                 "self_name": self.general.self_name,
                 "language": self.general.language,
                 "surface_when_ready": self.general.surface_when_ready,
+                "data_dir": self.general.data_dir,
             },
             "vault": {
                 "path": str(self.vault.path),
@@ -328,6 +346,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             self_name=str(gen_raw.get("self_name", "Me")),
             language=str(gen_raw.get("language", "en")),
             surface_when_ready=str(gen_raw.get("surface_when_ready", "note")),
+            data_dir=str(gen_raw.get("data_dir", "")),
         ),
         vault=VaultConfig(
             path=Path(vault_raw.get("path", str(Path.home() / "Documents" / "Notes"))).expanduser(),

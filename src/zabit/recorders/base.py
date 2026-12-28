@@ -39,9 +39,17 @@ class Recorder(Protocol):
         ...
 
 
-def default_recording_path(title: str | None = None, ext: str = ".wav") -> Path:
-    """Build a timestamped recording file path outside the notes vault."""
-    rec_dir = default_data_dir() / "recordings"
+def default_recording_path(
+    title: str | None = None, ext: str = ".wav", data_dir: Path | None = None
+) -> Path:
+    """Build a timestamped recording file path outside the notes vault.
+
+    `data_dir` is the configured data directory. Without it the OS default is
+    used, which is what a caller holding no config gets; a caller that has one
+    must pass it, or the audio lands in a different folder from the transcript
+    and summary written for the same meeting.
+    """
+    rec_dir = (data_dir or default_data_dir()) / "recordings"
     rec_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     suffix = f"-{slugify(title, max_len=40)}" if title else ""
