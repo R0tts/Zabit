@@ -18,6 +18,7 @@ from zabit.calendar_watcher import CalendarEvent
 from zabit.config import AppConfig, ResolvedWhisper, default_data_dir
 from zabit.models import MeetingMetadata, Segment, SummaryResult
 from zabit.notifier import DesktopNotifier, Notifier
+from zabit.privacy import check_recorder_allowed
 from zabit.recorders import (
     Recorder,
     create_recorder,
@@ -282,6 +283,7 @@ class PipelineController:
             known_projects=known_projects,
             language=self.cfg.general.language,
             avoid_em_dash=self.cfg.vault.avoid_em_dash,
+            offline=self.cfg.is_offline,
         )
 
     def switch_recorder_backend(self, backend: str) -> None:
@@ -311,6 +313,7 @@ class PipelineController:
             if self._state != PipelineState.IDLE:
                 return False
 
+            check_recorder_allowed(self.cfg)
             rec = self._recorder_factory(self.cfg)
             meeting_title = (event.title if event else title) or "Manuel Toplantı"
             out_path = default_recording_path(
@@ -423,6 +426,7 @@ class PipelineController:
                     summary,
                     transcript,
                     language=self.cfg.general.language,
+                    do_sync=False if self.cfg.is_offline else None,
                 )
                 # A dated copy next to the run's other artefacts: the vault is
                 # the note's home, but a note moved, renamed or edited by hand
@@ -579,6 +583,7 @@ class PipelineController:
                     summary,
                     transcript,
                     language=self.cfg.general.language,
+                    do_sync=False if self.cfg.is_offline else None,
                 )
                 # A dated copy next to the run's other artefacts: the vault is
                 # the note's home, but a note moved, renamed or edited by hand

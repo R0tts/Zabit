@@ -92,6 +92,23 @@ kapatır) böyle bir kaydı durdurup özetler; `remind_every_minutes` kayıt
 sürerken hatırlatma gönderir. İkisi de daemon'un içinde koştuğu için çağrı
 kayıtlarını da kapsar.
 
+## Gizlilik Sınırı, Tamamen Offline Mod ve Katılımcı Rızası
+
+Ses kaydının cihazda kalması, harici LLM özetleyici açıkken **transkript metninin de cihazda kaldığı anlamına gelmez**. Hangi verinin dışarı çıktığı seçtiğin motora bağlıdır:
+
+| Bileşen / Motor | Dışarı Veri Çıkar mı? | Gönderilen Veri |
+| --- | --- | --- |
+| **Ses kaydı** (PipeWire / WASAPI / OBS) | Hayır | Yok (yerel diskte kalır) |
+| **Yerel `faster-whisper`** (varsayılan) | Hayır | Yok (CPU/CUDA yerel) |
+| **Whisper API** (isteğe bağlı) | **Evet** | Kayıtlı ses dosyası → seçilen Whisper API uç noktası |
+| **Özetleyici: Yok / Yalnız Taslak** | Hayır | Yok (%100 offline; `.transcript.txt` ve taslak not `Inbox/` altına yazılır) |
+| **Özetleyici: `ollama`** (yerel) | Hayır | Yok (%100 offline yerel Ollama) |
+| **Özetleyici: `claude` / `codex` / `openai-api`** | **Evet** | **Toplantı transkript metni** → ilgili harici LLM sağlayıcısı |
+| **Google Calendar** (isteğe bağlı) | Yalnız takvim verisi | Salt okunur OAuth2 (`calendar.readonly`); ses/transkript gönderilmez |
+
+- **%100 Offline Çalışma:** `--offline` bayrağı, Web UI onay kutusu veya `[general] offline = true` ile açılır. Tüm LLM'ler (yerel Ollama dahil) atlanır ve transkript taslağı `Inbox/` altına yazılır; Whisper API, model indirme, Google Takvim, uzak OBS ve `beyin.py sync` kapanır. Whisper modelini önce bir kez offline mod kapalıyken indir. Yerel Ollama ile özet istiyorsan offline modu kapalı bırak, `provider = "ollama"` ve `fallback_providers = []` ayarla.
+- **Katılımcı Rızası:** Zabıt görüşmeye görünür bir bot olarak katılmadığı için karşı taraf otomatik kayıt bildirimi almaz. Kayıt öncesi katılımcıları bilgilendirmek ve yürürlükteki yasalara/kurum kurallarına uygun rıza almak kullanıcının sorumluluğundadır.
+
 ## Lisans
 
 MIT — ayrıntılar için [LICENSE](LICENSE).

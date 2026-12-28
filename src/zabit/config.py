@@ -88,6 +88,7 @@ class GeneralConfig:
     # directory then has to be in .gitignore, and `git clean -xdf` will delete
     # it, so it is a choice and not the default.
     data_dir: str = ""
+    offline: bool = False  # no-LLM draft only, zero outbound network calls
 
 
 @dataclass(slots=True)
@@ -180,6 +181,7 @@ class ResolvedWhisper:
     api_base_url: str
     api_model: str
     api_key_env: str
+    offline: bool = False
 
 
 @dataclass(slots=True)
@@ -190,6 +192,11 @@ class AppConfig:
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    offline_forced: bool = False  # set by --offline for this run; never written to disk
+
+    @property
+    def is_offline(self) -> bool:
+        return self.offline_forced or self.general.offline
 
     def resolve_data_dir(self) -> Path:
         """The configured data directory, or the OS default when unset."""
@@ -237,7 +244,8 @@ class AppConfig:
             resolved_compute = "float16" if resolved_device == "cuda" else "int8"
 
         return ResolvedWhisper(
-            backend=w.backend,
+            backend="local" if self.is_offline else w.backend,
+            offline=self.is_offline,
             profile=profile_name,
             model=resolved_model,
             device=resolved_device,
@@ -272,6 +280,7 @@ class AppConfig:
                 "language": self.general.language,
                 "surface_when_ready": self.general.surface_when_ready,
                 "data_dir": self.general.data_dir,
+                "offline": self.general.offline,
             },
             "vault": {
                 "path": str(self.vault.path),
@@ -347,6 +356,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             language=str(gen_raw.get("language", "en")),
             surface_when_ready=str(gen_raw.get("surface_when_ready", "note")),
             data_dir=str(gen_raw.get("data_dir", "")),
+            offline=bool(gen_raw.get("offline", False)),
         ),
         vault=VaultConfig(
             path=Path(vault_raw.get("path", str(Path.home() / "Documents" / "Notes"))).expanduser(),
