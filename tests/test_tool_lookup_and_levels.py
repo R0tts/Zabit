@@ -425,3 +425,32 @@ def test_the_sweep_ignores_a_folder_that_is_not_there(tmp_path):
     from zabit.retention import discard_empty_side_files
 
     assert discard_empty_side_files(tmp_path / "olmayan") == []
+
+
+def test_call_detection_against_the_names_this_machine_actually_holds(tmp_path):
+    """Keyword matching, measured against real ConsentStore entries.
+
+    These five names were read out of the registry on 28 Dec. Four of them are
+    calls. The fifth, TeamSpeak, is not, and it matched "teams" purely because
+    matching is by substring: Zabit would have started recording by itself the
+    next time it was opened. Nothing caught that, because every test until now
+    used names invented to match.
+    """
+    from zabit.call_detector import CALL_APP_KEYWORDS, IGNORED_APP_KEYWORDS
+
+    def cagri_mi(ad: str) -> bool:
+        kucuk = ad.lower()
+        if any(ig in kucuk for ig in IGNORED_APP_KEYWORDS):
+            return False
+        return any(kw in kucuk for kw in CALL_APP_KEYWORDS)
+
+    assert cagri_mi("C:#Users#emrek#AppData#Roaming#Zoom#bin#Zoom.exe")
+    assert cagri_mi("MSTeams_8wekyb3d8bbwe"), "paketli Teams adi eslesmeli"
+    assert cagri_mi("C:#Users#emrek#AppData#Local#Discord#app-1.0.9216#Discord.exe")
+    assert cagri_mi("C:#Program Files#Google#Chrome#Application#chrome.exe")
+
+    assert not cagri_mi(
+        "C:#Users#emrek#AppData#Local#Programs#TeamSpeak#TeamSpeak.exe"
+    ), "TeamSpeak cagri degil"
+    assert not cagri_mi("C:#Program Files#TeamViewer#TeamViewer.exe")
+    assert not cagri_mi("C:#Zabit#.venv#Scripts#pythonw.exe zabit"), "Zabit kendini saymamali"

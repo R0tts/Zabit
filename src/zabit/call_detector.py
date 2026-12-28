@@ -40,6 +40,15 @@ IGNORED_APP_KEYWORDS = (
     "pw-record",
     "arecord",
     "pavucontrol",
+    # Matching is by substring, which is what lets a packaged name like
+    # `MSTeams_8wekyb3d8bbwe` and a path like `...#ms-teams.exe` both count as
+    # Teams. The cost is that a longer name containing a keyword matches too:
+    # measured 28 Dec on this machine, `TeamSpeak.exe` matched "teams" and
+    # would have started a recording on its own. These are the ones that are
+    # known to collide; they are listed rather than the matching made stricter,
+    # because a stricter rule drops the packaged names the detector needs.
+    "teamspeak",
+    "teamviewer",
 )
 
 

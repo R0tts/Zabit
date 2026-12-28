@@ -72,7 +72,7 @@ def run_tray(
             return
         try:
             ic.icon = _make_icon_image(_STATE_COLORS[state])
-            ic.title = f"zabit — {_STATE_LABELS[state]}"
+            ic.title = f"zabit - {_STATE_LABELS[state]}"
         except Exception:
             return
         try:
@@ -208,7 +208,7 @@ def run_tray(
     icon = pystray.Icon(
         "zabit",
         _make_icon_image(_STATE_COLORS[controller.state]),
-        f"zabit — {_STATE_LABELS[controller.state]}",
+        f"zabit - {_STATE_LABELS[controller.state]}",
         menu,
     )
     icon_holder["icon"] = icon
