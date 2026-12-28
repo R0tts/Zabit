@@ -41,7 +41,7 @@ def _dev(index: int, name: str) -> dict:
     return {"index": index, "name": name, "maxInputChannels": 2, "defaultSampleRate": 48000}
 
 
-HEADSET = _dev(16, "Headphones (Emre (AirPods Pro)) [Loopback]")
+HEADSET = _dev(16, "Headphones (AirPods Pro) [Loopback]")
 SPEAKERS = _dev(17, "Speakers (Intel Smart Sound Technology for MIPI SoundWire Audio) [Loopback]")
 DEFAULT_SPEAKERS = {"index": 7, "name": "Speakers (Intel Smart Sound Technology for MIPI SoundWire Audio)"}
 

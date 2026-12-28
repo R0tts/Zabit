@@ -180,11 +180,11 @@ function Get-ZabitOksuz {
         etmiyor, cunku NTFS degisiklik damgasini tembel yaziyor: canli dosyanin
         damgasi on bir dakika geride kaldigi halde dosya her saniye buyuyordu.
         Hangi dosyanin canli oldugunu daemon biliyor, $Aktif ondan gelir.  #>
-    param($Ayar, [string]$Aktif)
+    param($Ayar, [string[]]$Aktif)
     if (-not (Test-Path $Ayar.Kayitlar)) { return @() }
     Get-ChildItem -Path $Ayar.Kayitlar -Filter '*.wav' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch '\.cikis[0-9]+\.wav$' -and $_.Length -gt 1024 } |
-        Where-Object { -not $Aktif -or $_.FullName -ne $Aktif } |
+        Where-Object { $_.FullName -notin $Aktif } |
         Where-Object { -not (Test-ZabitTranskript -Ayar $Ayar -Ses $_) } |
         Sort-Object LastWriteTime
 }
@@ -198,7 +198,7 @@ function Invoke-ZabitCli {
 }
 
 function Write-ZabitOksuzUyarisi {
-    param($Ayar, [string]$Aktif)
+    param($Ayar, [string[]]$Aktif)
     $oksuz = @(Get-ZabitOksuz -Ayar $Ayar -Aktif $Aktif)
     if ($oksuz.Count -eq 0) { return }
     $en = $oksuz[0]
@@ -227,11 +227,11 @@ function Invoke-Zabit {
                 return
             }
             Write-Host ("durum   : " + $d.state)
-            if ($d.processing_stage) { Write-Host ("asama   : " + $d.processing_stage) }
+            if ($d.processing_stage) { Write-Host ("isleniyor: " + $d.processing_count + " kayit, asama " + $d.processing_stage) }
             if ($d.channel_levels)   { Write-Host ("seviye  : " + $d.channel_levels) }
             if ($d.last_error)       { Write-Host ("hata    : " + $d.last_error) -ForegroundColor Yellow }
             if ($d.last_report)      { Write-Host ("son not : " + $d.last_report.note_path) }
-            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif $d.active_recording
+            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif $d.busy_recordings
             return
         }
         '^(son|note)$' {
@@ -246,7 +246,7 @@ function Invoke-Zabit {
         }
         '^(kurtar|recover)$' {
             # Daemon kaydederken o dosyayi islemeye kalkmak kaydi bozardi.
-            $aktif = (Get-ZabitDurum -Ayar $ayar).active_recording
+            $aktif = (Get-ZabitDurum -Ayar $ayar).busy_recordings
             $oksuz = @(Get-ZabitOksuz -Ayar $ayar -Aktif $aktif)
             if ($oksuz.Count -eq 0) { Write-Host "zabit: islenmemis kayit yok."; return }
             $hedef = $oksuz[0]
@@ -367,8 +367,7 @@ function Invoke-Zabit {
     }
 
     if ($durum.state -eq 'processing') {
-        Write-Host "zabit: onceki kayit hala isleniyor (asama: $($durum.processing_stage)). Bitmesini bekle." -ForegroundColor Yellow
-        return
+        Write-Host "zabit: onceki kayit arkada isleniyor (asama: $($durum.processing_stage)), yeni kayit basliyor." -ForegroundColor DarkGray
     }
 
     $argv = @('toggle')
@@ -380,7 +379,7 @@ function Invoke-Zabit {
     if (-not $hataliMi) {
         $cikti | Where-Object { $_ -is [string] -and $_ } | ForEach-Object { Write-Host $_ }
         if (($cikti -join ' ') -match 'started') {
-            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif (Get-ZabitDurum -Ayar $ayar).active_recording
+            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif (Get-ZabitDurum -Ayar $ayar).busy_recordings
         }
         return
     }

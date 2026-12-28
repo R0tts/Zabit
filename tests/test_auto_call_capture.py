@@ -121,7 +121,7 @@ def _controller(tmp_path: Path, notifier, cfg: AppConfig, recorder: _FakeRecorde
             Segment(start=0.0, end=2.0, text="Genel sekreterlik notu.", speaker="Emre")
         ],
         summarize_fn=lambda _tr, _meta, _proj: SummaryResult(
-            project="genc-isek",
+            project="demo-proje",
             summary_markdown="## Yonetici Ozeti\n- Karar alindi.",
             my_tasks=[ActionItem(title="Zabiti kur", owner="Emre", deadline="2026-12-17")],
         ),
@@ -129,7 +129,7 @@ def _controller(tmp_path: Path, notifier, cfg: AppConfig, recorder: _FakeRecorde
 
 
 def _cfg(tmp_path: Path, **recorder_kwargs) -> AppConfig:
-    (tmp_path / "Projects" / "genc-isek").mkdir(parents=True)
+    (tmp_path / "Projects" / "demo-proje").mkdir(parents=True)
     return AppConfig(
         general=GeneralConfig(self_name="Emre", language="tr", surface_when_ready="note"),
         vault=VaultConfig(path=tmp_path, auto_sync=False),

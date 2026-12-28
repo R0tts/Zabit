@@ -77,7 +77,7 @@ class MeetingDaemon:
         prompted = 0
         for ev in due:
             self._notified_ids.add(ev.event_id)
-            if self.controller.state != PipelineState.IDLE:
+            if self.controller.state == PipelineState.RECORDING:
                 continue
             prompted += 1
             local_start = ev.start.astimezone().strftime("%H:%M")
@@ -165,13 +165,13 @@ class MeetingDaemon:
         base = recordings_dir or self.cfg.data_subdir(datastore.RECORDINGS)
         if not base.is_dir():
             return []
-        aktif = self.controller.active_recording_path
+        mesgul = set(self.controller.busy_recording_paths)
         veri_dizini = self.cfg.resolve_data_dir()
         orphans: list[Path] = []
         for entry in sorted(base.glob("*.wav")):
             if entry.name.endswith(tuple(f".cikis{n}.wav" for n in range(2, 10))):
                 continue
-            if aktif is not None and entry == aktif:
+            if entry in mesgul:
                 continue
             try:
                 bilgi = entry.stat()
@@ -255,7 +255,9 @@ class MeetingDaemon:
             )
             return "bildirildi"
 
-        if signal.started_app and self.controller.state == PipelineState.IDLE:
+        # Not "== IDLE": back-to-back calls are the normal case, and the first
+        # one is still being summarised when the second begins.
+        if signal.started_app and self.controller.state != PipelineState.RECORDING:
             if self.cfg.recorder.auto_start_calls:
                 if self.controller.start_recording(title=f"Call ({signal.started_app})"):
                     self._call_detector.mark_recording_call(signal.started_app)

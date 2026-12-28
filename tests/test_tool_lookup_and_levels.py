@@ -444,13 +444,13 @@ def test_call_detection_against_the_names_this_machine_actually_holds(tmp_path):
             return False
         return any(kw in kucuk for kw in CALL_APP_KEYWORDS)
 
-    assert cagri_mi("C:#Users#emrek#AppData#Roaming#Zoom#bin#Zoom.exe")
+    assert cagri_mi("C:#Users#user#AppData#Roaming#Zoom#bin#Zoom.exe")
     assert cagri_mi("MSTeams_8wekyb3d8bbwe"), "paketli Teams adi eslesmeli"
-    assert cagri_mi("C:#Users#emrek#AppData#Local#Discord#app-1.0.9216#Discord.exe")
+    assert cagri_mi("C:#Users#user#AppData#Local#Discord#app-1.0.9216#Discord.exe")
     assert cagri_mi("C:#Program Files#Google#Chrome#Application#chrome.exe")
 
     assert not cagri_mi(
-        "C:#Users#emrek#AppData#Local#Programs#TeamSpeak#TeamSpeak.exe"
+        "C:#Users#user#AppData#Local#Programs#TeamSpeak#TeamSpeak.exe"
     ), "TeamSpeak cagri degil"
     assert not cagri_mi("C:#Program Files#TeamViewer#TeamViewer.exe")
     assert not cagri_mi("C:#Zabit#.venv#Scripts#pythonw.exe zabit"), "Zabit kendini saymamali"

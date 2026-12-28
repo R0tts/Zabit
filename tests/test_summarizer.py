@@ -239,7 +239,7 @@ def test_the_vault_rule_is_enforced_and_not_merely_requested(tmp_path):
 
 
 def test_the_rule_is_left_alone_when_the_vault_does_not_ask_for_it(tmp_path):
-    """Other people's vaults are not EmreOS: the dash is only stripped on request."""
+    """Other people's vaults have their own rules: the dash is only stripped on request."""
     from zabit.config import VaultConfig
     from zabit.models import MeetingMetadata, SummaryResult
     from zabit.vault_writer import write_to_vault

@@ -152,7 +152,7 @@ def _cmd_process(args: argparse.Namespace) -> int:
         print("[privacy] --backend api ignored in offline mode; using local Whisper.")
     _print_privacy(cfg)
     resolved = cfg.resolve_whisper()
-    transcript_cache = audio_path.with_suffix(audio_path.suffix + ".transcript.txt")
+    transcript_cache = datastore.transcript_path(audio_path, cfg.resolve_data_dir())
     if transcript_cache.exists() and not getattr(args, "retranscribe", False):
         print(f"[1/3] Önbellekteki transkript kullanılıyor: {transcript_cache}")
         transcript_text = transcript_cache.read_text(encoding="utf-8")
@@ -174,11 +174,7 @@ def _cmd_process(args: argparse.Namespace) -> int:
         )
         transcript_text = format_transcript(segments)
         seg_count_label = f"{len(segments)} segment"
-        if transcript_text.strip():
-            try:
-                transcript_cache.write_text(transcript_text, encoding="utf-8")
-            except OSError:
-                pass
+        datastore.write_transcript(audio_path, transcript_text, cfg.resolve_data_dir())
 
     if not transcript_text.strip():
         print("Uyarı: Ses dosyasında konuşma metni bulunamadı.", file=sys.stderr)

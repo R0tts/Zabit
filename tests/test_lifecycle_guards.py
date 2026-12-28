@@ -68,7 +68,7 @@ class _FakeNotifier:
 
 
 def _cfg(tmp_path: Path, **recorder_kwargs) -> AppConfig:
-    (tmp_path / "Projects" / "genc-isek").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "Projects" / "demo-proje").mkdir(parents=True, exist_ok=True)
     return AppConfig(
         general=GeneralConfig(self_name="Emre", language="tr", surface_when_ready="none"),
         vault=VaultConfig(path=tmp_path, auto_sync=False),
@@ -85,7 +85,7 @@ def _controller(notifier, cfg: AppConfig, recorder: _FakeRecorder) -> PipelineCo
             Segment(start=0.0, end=2.0, text="Karar yazildi.", speaker="Emre")
         ],
         summarize_fn=lambda _tr, _meta, _proj: SummaryResult(
-            project="genc-isek",
+            project="demo-proje",
             summary_markdown="## Yonetici Ozeti\n- Karar alindi.",
             my_tasks=[ActionItem(title="Bir is", owner="Emre", deadline="2026-12-29")],
         ),
@@ -590,7 +590,7 @@ def test_an_empty_transcript_is_still_recorded_as_a_result(tmp_path: Path, opene
         recorder_factory=lambda _c: _FakeRecorder(tmp_path / "rec.wav"),
         transcribe_fn=_bos_transkript,
         summarize_fn=lambda _tr, _meta, _proj: SummaryResult(
-            project="genc-isek", summary_markdown="## Ozet", my_tasks=[]
+            project="demo-proje", summary_markdown="## Ozet", my_tasks=[]
         ),
     )
     daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]

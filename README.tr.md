@@ -92,6 +92,12 @@ kapatır) böyle bir kaydı durdurup özetler; `remind_every_minutes` kayıt
 sürerken hatırlatma gönderir. İkisi de daemon'un içinde koştuğu için çağrı
 kayıtlarını da kapsar.
 
+### Arka arkaya toplantılar
+
+Önceki kayıt hâlâ yazıya dökülürken ya da özetlenirken yeni kayıt başlatılabilir.
+Kayıtlar bitiş sırasıyla ve teker teker işlenir; GPU'da aynı anda tek Whisper
+modeli durur.
+
 ## Gizlilik Sınırı, Tamamen Offline Mod ve Katılımcı Rızası
 
 Ses kaydının cihazda kalması, harici LLM özetleyici açıkken **transkript metninin de cihazda kaldığı anlamına gelmez**. Hangi verinin dışarı çıktığı seçtiğin motora bağlıdır:

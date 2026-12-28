@@ -166,6 +166,12 @@ hour. `[recorder] max_recording_minutes` (default 240, `0` disables) stops and
 summarises such a recording, and `remind_every_minutes` can notify you while it
 runs. Both are enforced inside the daemon, so they cover call recordings too.
 
+### Back-to-back meetings
+
+A new recording can start while the previous one is still being transcribed or
+summarised. Recordings are processed one at a time, in the order they ended, so
+only one Whisper model is on the GPU.
+
 ## Frequently Asked Questions (FAQ)
 
 - **Does a bot join my Google Meet, Zoom, or Microsoft Teams call?**

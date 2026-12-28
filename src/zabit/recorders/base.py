@@ -58,7 +58,16 @@ def default_recording_path(
     return rec_dir / f"{ts}{suffix}{ext}"
 
 
-def channel_meters(recorder: Any) -> dict[str, dict[str, float | bool]]:
+def _finite_db(db: float | None) -> float | None:
+    """dBFS as a number JSON can carry; None for "no signal at all".
+
+    json.dumps writes -inf as `-Infinity`, which is not JSON: the browser's
+    parser throws, and one silent channel would freeze the whole panel.
+    """
+    return db if db is not None and math.isfinite(db) else None
+
+
+def channel_meters(recorder: Any) -> dict[str, dict[str, float | bool | None]]:
     """Per-channel numbers for a live meter: peak dBFS, RMS dBFS and verdict.
 
     The text report answers "what happened"; a meter answers "is it working
@@ -73,19 +82,26 @@ def channel_meters(recorder: Any) -> dict[str, dict[str, float | bool]]:
     weak_rms = float(getattr(recorder, "WEAK_RMS_DB", -50.0))
     rms_map = getattr(recorder, "channel_rms_db", None) or {}
 
-    olcumler: dict[str, dict[str, float | bool]] = {}
+    canli = getattr(recorder, "live_levels", None) or {}
+
+    olcumler: dict[str, dict[str, float | bool | None]] = {}
     for key, peak in peaks.items():
         tepe_db = float("-inf") if peak <= 0 else 20 * math.log10(peak / 32767)
         rms = rms_map.get(key)
         sessiz = peak < threshold
         zayif = (not sessiz) and rms is not None and rms < weak_rms
+        son_tepe, son_rms = canli.get(key, (0, None))
         olcumler[key] = {
-            "peak_db": tepe_db,
-            "rms_db": rms if rms is not None else float("-inf"),
+            "peak_db": _finite_db(tepe_db),
+            "rms_db": _finite_db(rms),
             "has_rms": rms is not None,
             "silent": sessiz,
             "weak": bool(zayif),
             "weak_rms_db": weak_rms,
+            # The last second. The four above cover the whole recording and
+            # carry the verdict; these two are what the bar moves with.
+            "live_peak_db": _finite_db(20 * math.log10(son_tepe / 32767)) if son_tepe > 0 else None,
+            "live_rms_db": _finite_db(son_rms),
         }
     return olcumler
 

@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from zabit.audio_devices import list_audio_devices, measure_audio_level
 from zabit.calendar_watcher import authenticate_google_calendar
+from zabit import datastore
 from zabit.config import WHISPER_PROFILES, default_config_dir, default_config_path, default_data_dir, save_config
 from zabit.controller import PipelineController, PipelineState
 from zabit.hardware import HardwareReport, detect_hardware
@@ -83,6 +84,9 @@ class WebUIServer:
         self._auth_fn = auth_fn
         self.daemon = daemon
         self.csrf_token = secrets.token_urlsafe(24)
+        # Not a secret, unlike the token: a page compares it with the one it was
+        # rendered with, and a difference means the page is from another run.
+        self.instance_id = secrets.token_hex(8)
 
         self._auth_lock = threading.Lock()
         self._auth_in_progress = False
@@ -137,9 +141,13 @@ class WebUIServer:
                 "seen_apps": list(getattr(self.daemon, "last_seen_apps", [])),
             }
         return {
+            "instance_id": self.instance_id,
             "call_watch": watch,
             "state": self.controller.state.value,
             "processing_stage": self.controller.processing_stage,
+            # Can be above zero while "state" is "recording": the last meeting
+            # is still being summarised while this one records.
+            "processing_count": self.controller.processing_count,
             "live_notes": self.controller.live_notes,
             "privacy": privacy_status(cfg),
             "last_error": self.controller.last_error,
@@ -154,6 +162,7 @@ class WebUIServer:
                 if self.controller.active_recording_path is not None
                 else None
             ),
+            "busy_recordings": [str(p) for p in self.controller.busy_recording_paths],
             "last_summary_markdown": self.controller.last_summary_markdown,
             "last_share_text": self.controller.last_share_text,
             "last_report": (
@@ -251,6 +260,18 @@ class WebUIServer:
                     "save_draft_on_failure": cfg.claude.save_draft_on_failure,
                 },
             },
+        }
+
+    def build_levels_payload(self) -> dict[str, Any]:
+        """The meter alone, cheap enough to be asked several times a second.
+
+        The full status walks the hardware report and the whole configuration;
+        a bar that follows a voice cannot wait 2.5 seconds between readings.
+        """
+        return {
+            "instance_id": self.instance_id,
+            "state": self.controller.state.value,
+            "channel_meters": self.controller.channel_meters,
         }
 
     def apply_config_update(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -437,7 +458,7 @@ class WebUIServer:
         entries.sort(key=lambda pair: pair[0], reverse=True)
         out: list[dict[str, Any]] = []
         for mtime, path in entries[:limit]:
-            cache = path.with_suffix(path.suffix + ".transcript.txt")
+            cache = datastore.transcript_path(path, self.controller.cfg.resolve_data_dir())
             out.append(
                 {
                     "filename": path.name,
@@ -547,7 +568,9 @@ class WebUIServer:
 
             def do_GET(self) -> None:
                 if self.path in ("/", "/index.html"):
-                    html = render_dashboard_html(server_ref.csrf_token).encode("utf-8")
+                    html = render_dashboard_html(
+                        server_ref.csrf_token, server_ref.instance_id
+                    ).encode("utf-8")
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(html)))
@@ -558,6 +581,10 @@ class WebUIServer:
 
                 if self.path == "/api/status":
                     self._send_json(HTTPStatus.OK, server_ref.build_status_payload())
+                    return
+
+                if self.path == "/api/levels":
+                    self._send_json(HTTPStatus.OK, server_ref.build_levels_payload())
                     return
 
                 if self.path == "/api/recordings":
@@ -596,7 +623,7 @@ class WebUIServer:
                         title = str(body.get("title", "")).strip() or None
                         started = server_ref.controller.start_recording(title=title)
                         if not started:
-                            self._send_json(HTTPStatus.CONFLICT, {"error": "Kayıt veya işleme zaten aktif."})
+                            self._send_json(HTTPStatus.CONFLICT, {"error": "Kayıt zaten sürüyor."})
                             return
                         self._send_json(HTTPStatus.OK, {"ok": True})
                         return
@@ -605,17 +632,16 @@ class WebUIServer:
                         self._send_json(HTTPStatus.OK, {"ok": True})
                         return
                     if self.path == "/api/recording/toggle":
-                        st = server_ref.controller.state
-                        if st == PipelineState.IDLE:
-                            title = str(body.get("title", "")).strip() or None
-                            server_ref.controller.start_recording(title=title)
-                            self._send_json(HTTPStatus.OK, {"action": "started"})
-                            return
-                        if st == PipelineState.RECORDING:
+                        if server_ref.controller.state == PipelineState.RECORDING:
                             server_ref.controller.stop_and_process(background=True)
                             self._send_json(HTTPStatus.OK, {"action": "stopped"})
                             return
-                        self._send_json(HTTPStatus.CONFLICT, {"error": "İşleme devam ediyor."})
+                        # Idle, or still summarising the last meeting: both can record.
+                        title = str(body.get("title", "")).strip() or None
+                        if not server_ref.controller.start_recording(title=title):
+                            self._send_json(HTTPStatus.CONFLICT, {"error": "Kayıt başlatılamadı, tekrar dene."})
+                            return
+                        self._send_json(HTTPStatus.OK, {"action": "started"})
                         return
                     if self.path == "/api/notes":
                         server_ref.controller.set_live_notes(str(body.get("notes", "")))

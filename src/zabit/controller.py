@@ -8,6 +8,7 @@ import queue
 import shutil
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
 from pathlib import Path
@@ -62,6 +63,21 @@ class PipelineState(str, Enum):
     PROCESSING = "processing"
 
 
+@dataclass(eq=False)
+class _Job:
+    """One recording on its way to a note.
+
+    `previous` chains the jobs: each waits for the one before it, so notes come
+    out in the order the meetings ended and two Whisper models never sit on the
+    GPU together.
+    """
+
+    audio_path: Path | None
+    previous: threading.Event | None
+    done: threading.Event = field(default_factory=threading.Event)
+    stage: str = ""
+
+
 class PipelineController:
     """Manages active recording session and background transcription/summarization."""
 
@@ -84,7 +100,15 @@ class PipelineController:
 
         self._lock = threading.Lock()
         self._state = PipelineState.IDLE
-        self._processing_stage = ""  # "" | "transcribing" | "summarizing" | "writing"
+        # Recordings being turned into notes, oldest first. Separate from the
+        # recorder on purpose: a meeting that starts while the last one is
+        # still being summarised must not be lost to it.
+        self._jobs: list[_Job] = []
+        # Cleared while a recorder is closing its audio streams. Opening a new
+        # one in that window is two PortAudio engines tearing at each other,
+        # the shape that corrupted the heap on 10 Dec.
+        self._recorder_released = threading.Event()
+        self._recorder_released.set()
         self._recorder: Recorder | None = None
         self._active_event: CalendarEvent | None = None
         self._active_metadata: MeetingMetadata | None = None
@@ -141,8 +165,24 @@ class PipelineController:
 
     @property
     def processing_stage(self) -> str:
+        """Stage of the oldest job: "" | "transcribing" | "summarizing" | "writing"."""
         with self._lock:
-            return self._processing_stage
+            return self._jobs[0].stage if self._jobs else ""
+
+    @property
+    def processing_count(self) -> int:
+        """Recordings still being processed, also while another one records."""
+        with self._lock:
+            return len(self._jobs)
+
+    @property
+    def busy_recording_paths(self) -> list[Path]:
+        """Every WAV this pipeline holds: the live one and those in the queue."""
+        with self._lock:
+            yollar = [j.audio_path for j in self._jobs if j.audio_path is not None]
+            if self._state == PipelineState.RECORDING and self._active_recording_path:
+                yollar.append(self._active_recording_path)
+            return yollar
 
     @property
     def live_notes(self) -> str:
@@ -197,13 +237,13 @@ class PipelineController:
         lazily, and the live file's stamp was eleven minutes behind.
         """
         with self._lock:
-            if self._state == PipelineState.IDLE:
-                return None
-            return self._active_recording_path
+            if self._state == PipelineState.RECORDING:
+                return self._active_recording_path
+            return self._jobs[0].audio_path if self._jobs else None
 
     @property
     def channel_meters(self) -> dict[str, dict[str, float | bool]]:
-        """Live per-channel numbers while recording; empty when idle."""
+        """Live per-channel numbers while recording; empty otherwise."""
         with self._lock:
             durum = self._state
             kaydedici = self._recorder
@@ -252,6 +292,24 @@ class PipelineController:
         # Never call the listener inline: this runs under `self._lock`.
         self._ensure_state_notifier()
         self._state_events.put(new_state)
+
+    def _add_job(self, audio_path: Path | None, stage: str) -> _Job:
+        """Queue a job behind the ones already running. Call with the lock held."""
+        job = _Job(
+            audio_path=audio_path,
+            previous=self._jobs[-1].done if self._jobs else None,
+            stage=stage,
+        )
+        self._jobs.append(job)
+        return job
+
+    def _finish_job(self, job: _Job) -> None:
+        with self._lock:
+            self._jobs.remove(job)
+            # A recording that started meanwhile owns the state.
+            if self._state != PipelineState.RECORDING and not self._jobs:
+                self._set_state(PipelineState.IDLE)
+        job.done.set()
 
     def _default_transcribe(
         self,
@@ -308,9 +366,18 @@ class PipelineController:
         event: CalendarEvent | None = None,
         title: str | None = None,
     ) -> bool:
-        """Start recording if currently idle. Returns True if started."""
+        """Start recording unless one is running. Returns True if started.
+
+        A previous recording may still be processing: that is not a reason to
+        miss the next meeting. Measured on 28 Dec: an 88-minute recording took
+        seven minutes to become a note, and nothing could be recorded meanwhile.
+        """
+        if not self._recorder_released.wait(timeout=15.0):
+            raise RuntimeError("Önceki kaydın ses aygıtları hâlâ kapanıyor; birkaç saniye sonra tekrar dene.")
         with self._lock:
-            if self._state != PipelineState.IDLE:
+            # Checked again under the lock: another stop may have begun between
+            # the wait and here.
+            if self._state == PipelineState.RECORDING or not self._recorder_released.is_set():
                 return False
 
             check_recorder_allowed(self.cfg)
@@ -336,7 +403,6 @@ class PipelineController:
             self._reminded_minutes = 0
             self._last_error = None
             self._live_notes = ""
-            self._processing_stage = ""
             self._set_state(PipelineState.RECORDING)
 
         self.notifier.info("Kayıt Başladı", f"{meeting_title} ({session.backend})")
@@ -369,15 +435,27 @@ class PipelineController:
                 date=date.today().isoformat(),
             )
             metadata.user_notes = self._live_notes.strip()
+            # Cleared here and not when the job ends: by then the notes may
+            # belong to the next meeting.
+            self._live_notes = ""
             self._recorder = None
             self._active_event = None
             self._active_metadata = None
-            self._processing_stage = "transcribing"
+            self._recorder_released.clear()
+            job = self._add_job(self._active_recording_path, "transcribing")
+            self._active_recording_path = None
             self._set_state(PipelineState.PROCESSING)
 
         def _worker() -> None:
             try:
-                audio_path = rec.stop()
+                # Before waiting for a turn: the microphone has to be let go of
+                # now, whatever is still queued in front of this job.
+                try:
+                    audio_path = rec.stop()
+                finally:
+                    self._recorder_released.set()
+                with self._lock:
+                    job.audio_path = audio_path
                 levels = describe_channel_levels(rec)
                 with self._lock:
                     self._last_channel_levels = levels
@@ -391,6 +469,8 @@ class PipelineController:
                         if metadata.user_notes
                         else levels
                     )
+                if job.previous is not None:
+                    job.previous.wait()
                 resolved = self.cfg.resolve_whisper()
                 segments = self._transcribe_fn(
                     resolved,
@@ -414,12 +494,12 @@ class PipelineController:
                     raise RuntimeError("Transkript boş çıktı; ses kaydı konuşma içermiyor olabilir.")
 
                 with self._lock:
-                    self._processing_stage = "summarizing"
+                    job.stage = "summarizing"
                 known_projects = list_vault_projects(self.cfg.vault)
                 summary = self._summarize_fn(transcript, metadata, known_projects)
 
                 with self._lock:
-                    self._processing_stage = "writing"
+                    job.stage = "writing"
                 report = write_to_vault(
                     self.cfg.vault,
                     metadata,
@@ -448,7 +528,7 @@ class PipelineController:
                 cleanup_old_recordings(kayitlar, self.cfg.recorder.retention_days)
                 # Independent of retention_days: an empty extra-output file is
                 # never worth keeping, not even for a day.
-                discard_empty_side_files(kayitlar)
+                discard_empty_side_files(kayitlar, in_use=self.busy_recording_paths)
 
                 with self._lock:
                     self._last_report = report
@@ -466,10 +546,7 @@ class PipelineController:
                     self._last_error = str(exc)
                 self.notifier.info("İşleme Hatası", str(exc)[:200])
             finally:
-                with self._lock:
-                    self._processing_stage = ""
-                    self._live_notes = ""
-                    self._set_state(PipelineState.IDLE)
+                self._finish_job(job)
 
         if background:
             thread = threading.Thread(target=_worker, daemon=True)
@@ -541,6 +618,7 @@ class PipelineController:
         with self._lock:
             if self._state != PipelineState.IDLE:
                 return None
+            job = self._add_job(audio_path, "transcribing")
             self._set_state(PipelineState.PROCESSING)
 
         metadata = MeetingMetadata(
@@ -575,6 +653,8 @@ class PipelineController:
                 if not transcript.strip():
                     raise RuntimeError("Transkript boş çıktı.")
 
+                with self._lock:
+                    job.stage = "summarizing"
                 known_projects = list_vault_projects(self.cfg.vault)
                 summary = self._summarize_fn(transcript, metadata, known_projects)
                 report = write_to_vault(
@@ -617,8 +697,7 @@ class PipelineController:
                     self._last_error = str(exc)
                 self.notifier.info("İşleme Hatası", str(exc)[:200])
             finally:
-                with self._lock:
-                    self._set_state(PipelineState.IDLE)
+                self._finish_job(job)
 
         if background:
             thread = threading.Thread(target=_worker, daemon=True)

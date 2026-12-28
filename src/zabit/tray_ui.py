@@ -185,7 +185,7 @@ def run_tray(
         MenuItem(
             "Kaydı Başlat (Manuel)",
             _start_manual,
-            enabled=lambda _i: controller.state == PipelineState.IDLE,
+            enabled=lambda _i: controller.state != PipelineState.RECORDING,
         ),
         MenuItem(
             "Kaydı Durdur ve İşle",

@@ -10,6 +10,7 @@ import threading
 import time
 import wave
 from datetime import datetime
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
@@ -193,6 +194,9 @@ class WindowsWASAPIRecorder:
     STALL_SECONDS = 10.0
     """Seconds without a single frame reaching the file before the recording counts as stalled."""
 
+    LIVE_WINDOW_SECONDS = 1.0
+    """How far back the live meter looks: long enough to be steady, short enough to follow speech."""
+
     def __init__(
         self,
         *,
@@ -227,6 +231,11 @@ class WindowsWASAPIRecorder:
         self._peak_mic = [0, 0, 0]
         self._sys_peaks: list[list[int]] = []
         self._sys_names: list[str] = []
+        # The last chunks of each arm as (when, peak, sum of squares, samples).
+        # The boxes above only ever accumulate, so an hour into a meeting they
+        # barely move: they answer "was this channel any good", never "is
+        # anything coming in right now".
+        self._recent: dict[str, deque[tuple[float, int, int, int]]] = {}
         self._stop_event = threading.Event()
         self._writer_thread: threading.Thread | None = None
         self._mic_thread: threading.Thread | None = None
@@ -250,6 +259,30 @@ class WindowsWASAPIRecorder:
     def is_recording(self) -> bool:
         return self._writer_thread is not None and self._writer_thread.is_alive()
 
+    def _read_chunk(self, stream: Any, frames: int) -> bytes | None:
+        """One full chunk from the stream, or None once stopping has begun.
+
+        A loopback device delivers nothing while nothing plays, and a blocking
+        read() then waits for as long as the silence lasts, deaf to the stop
+        event. Measured on 28 Dec with three idle outputs: stop() took 30.7
+        seconds, ten per reader, and then had to leak PortAudio because the
+        readers were still inside it. So only what has already arrived is read,
+        and the wait happens here, where stopping can end it.
+        """
+        available = getattr(stream, "get_read_available", None)
+        if available is None:
+            return stream.read(frames, exception_on_overflow=False)
+        parts: list[bytes] = []
+        missing = frames
+        while missing > 0:
+            ready = min(missing, available())
+            if ready > 0:
+                parts.append(stream.read(ready, exception_on_overflow=False))
+                missing -= ready
+            elif self._stop_event.wait(0.01):
+                return None
+        return b"".join(parts)
+
     def _read_loop(
         self,
         stream: Any,
@@ -272,12 +305,15 @@ class WindowsWASAPIRecorder:
         way, and all three come back.
         """
         label = name or "bilinmeyen"
+        son = self._recent.setdefault(label, deque(maxlen=64))
         denemeler = 0
         try:
             while not self._stop_event.is_set():
                 try:
                     while not self._stop_event.is_set():
-                        raw = stream.read(frames, exception_on_overflow=False)
+                        raw = self._read_chunk(stream, frames)
+                        if raw is None:
+                            return
                         mono = (
                             downmix_float32_to_mono_int16(raw, ch)
                             if as_float
@@ -288,8 +324,10 @@ class WindowsWASAPIRecorder:
                             peak = max(max(resampled), -min(resampled))
                             if peak > peak_box[0]:
                                 peak_box[0] = peak
-                            peak_box[1] += sum(x * x for x in resampled)
+                            kareler = sum(x * x for x in resampled)
+                            peak_box[1] += kareler
                             peak_box[2] += len(resampled)
+                            son.append((time.monotonic(), peak, kareler, len(resampled)))
                         try:
                             out_q.put_nowait(resampled)
                         except queue.Full:
@@ -398,6 +436,7 @@ class WindowsWASAPIRecorder:
         self._peak_mic[2] = 0
         self._sys_peaks = []
         self._sys_names = []
+        self._recent = {}
         self._frozen_peaks = {}
         self._frozen_loopback_peaks = {}
         self.skipped_loopbacks = {}
@@ -671,6 +710,32 @@ class WindowsWASAPIRecorder:
             if system is not None:
                 olculen["system"] = system
         return olculen
+
+    @property
+    def live_levels(self) -> dict[str, tuple[int, float | None]]:
+        """Peak and RMS dBFS of the last moment, per channel, while recording.
+
+        Selected by time and not by count: a loopback device delivers nothing at
+        all while nothing plays, so "the last ten chunks" would leave the bar
+        standing at the last thing anybody said.
+        """
+        if self._stop_event.is_set():
+            return {}
+        kollar = {"mic": "mic"}
+        if self._sys_names:
+            kollar["system"] = self._sys_names[0]
+        esik = time.monotonic() - self.LIVE_WINDOW_SECONDS
+        sonuc: dict[str, tuple[int, float | None]] = {}
+        for kanal, ad in kollar.items():
+            # list() first: the capture thread appends while this reads.
+            pencere = [k for k in list(self._recent.get(ad, ())) if k[0] >= esik]
+            kutu = [
+                max((k[1] for k in pencere), default=0),
+                sum(k[2] for k in pencere),
+                sum(k[3] for k in pencere),
+            ]
+            sonuc[kanal] = (kutu[0], self._rms_db(kutu))
+        return sonuc
 
     @property
     def loopback_peaks(self) -> dict[str, int]:
