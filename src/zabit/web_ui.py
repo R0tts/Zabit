@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 from http import HTTPStatus
@@ -23,6 +25,29 @@ from zabit.web_page import render_dashboard_html
 
 # Panel /api/status'u 2,5 saniyede bir cagiriyor; donanim o hizda degismez.
 HARDWARE_CACHE_SECONDS = 30.0
+
+
+class _SingleInstanceHTTPServer(ThreadingHTTPServer):
+    """HTTP server that refuses to share its port with a second daemon.
+
+    On Windows SO_REUSEADDR does not mean "reuse a port in TIME_WAIT", it means
+    "let another socket bind the same port", so a second `zabit daemon` came up
+    without an error and both processes listened on 8765. Requests then landed
+    on whichever the OS picked: measured on 28 Dec with four daemons alive,
+    GET /api/status answered from none of them and toggle was refused with a
+    stale CSRF token from runtime.json. POSIX keeps the reuse it needs for a
+    quick restart.
+    """
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:  # pragma: no cover - exercised by the OS
+        if os.name == "nt":
+            with contextlib.suppress(OSError, AttributeError):
+                self.socket.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1  # type: ignore[attr-defined]
+                )
+        super().server_bind()
 
 
 class WebUIServer:
@@ -547,14 +572,26 @@ class WebUIServer:
         """Start the HTTP server on a background daemon thread and return its URL."""
         if self._httpd is not None:
             return self.url
-        self._httpd = ThreadingHTTPServer((self.host, self.port), self._make_handler())
+        try:
+            self._httpd = _SingleInstanceHTTPServer((self.host, self.port), self._make_handler())
+        except OSError as exc:
+            raise RuntimeError(
+                f"{self.host}:{self.port} zaten dinleniyor: başka bir zabit daemon/ui çalışıyor olabilir. "
+                "Çalışanı kullan ya da kapat; ikinci bir kopya portu paylaşıp istekleri böler."
+            ) from exc
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
         try:
             rt = self._runtime_file()
             rt.parent.mkdir(parents=True, exist_ok=True)
             rt.write_text(
-                json.dumps({"url": self.url.rstrip("/"), "csrf": self.csrf_token}),
+                json.dumps(
+                    {
+                        "url": self.url.rstrip("/"),
+                        "csrf": self.csrf_token,
+                        "pid": os.getpid(),
+                    }
+                ),
                 encoding="utf-8",
             )
             os.chmod(rt, 0o600)

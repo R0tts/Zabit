@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import platform
+import queue
 import shutil
 import threading
+import time
 from datetime import date
 from enum import Enum
 from pathlib import Path
@@ -91,6 +93,42 @@ class PipelineController:
         self._last_channel_levels: str = ""
         self._end_prompted = False
         self._health_warned = False
+        self._recording_started_at: float | None = None
+        self._reminded_minutes = 0
+        # State-change listeners run on their own thread. The tray listener
+        # touches pystray, and on Windows that call waits for the tray's own
+        # event loop: called inline it froze the caller, and the caller was
+        # holding `self._lock`, so `state` and the whole panel froze with it.
+        # Measured on 28 Dec: with the tray on, POST /api/recording/toggle timed
+        # out after 5,8 s and GET /api/status stopped answering; the same daemon
+        # with --no-tray answered in 2,6 s.
+        self._state_events: queue.Queue[PipelineState] = queue.Queue()
+        self._state_notifier: threading.Thread | None = None
+
+    def _ensure_state_notifier(self) -> None:
+        if self._state_notifier is not None and self._state_notifier.is_alive():
+            return
+        self._state_notifier = threading.Thread(
+            target=self._state_notify_loop, name="zabit-state-notify", daemon=True
+        )
+        self._state_notifier.start()
+
+    def _state_notify_loop(self) -> None:
+        while True:
+            new_state = self._state_events.get()
+            listener = self._on_state_change
+            if listener is None:
+                continue
+            try:
+                listener(new_state)
+            except Exception:
+                pass
+
+    def drain_state_events(self, timeout: float = 2.0) -> None:
+        """Wait until queued state notifications have been delivered (tests)."""
+        deadline = time.monotonic() + timeout
+        while not self._state_events.empty() and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     @property
     def state(self) -> PipelineState:
@@ -157,11 +195,11 @@ class PipelineController:
 
     def _set_state(self, new_state: PipelineState) -> None:
         self._state = new_state
-        if self._on_state_change:
-            try:
-                self._on_state_change(new_state)
-            except Exception:
-                pass
+        if self._on_state_change is None:
+            return
+        # Never call the listener inline: this runs under `self._lock`.
+        self._ensure_state_notifier()
+        self._state_events.put(new_state)
 
     def _default_transcribe(
         self,
@@ -236,6 +274,8 @@ class PipelineController:
             )
             self._end_prompted = False
             self._health_warned = False
+            self._recording_started_at = time.monotonic()
+            self._reminded_minutes = 0
             self._last_error = None
             self._live_notes = ""
             self._processing_stage = ""
@@ -359,6 +399,22 @@ class PipelineController:
 
         _worker()
         return None
+
+    @property
+    def recording_elapsed_minutes(self) -> float:
+        """Minutes the current recording has been running; 0.0 when not recording."""
+        with self._lock:
+            if self._state != PipelineState.RECORDING or self._recording_started_at is None:
+                return 0.0
+            return (time.monotonic() - self._recording_started_at) / 60.0
+
+    def mark_recording_reminder(self, minute: int) -> bool:
+        """Record that the N-minute reminder went out; False if it already had."""
+        with self._lock:
+            if self._state != PipelineState.RECORDING or minute <= self._reminded_minutes:
+                return False
+            self._reminded_minutes = minute
+            return True
 
     def check_recording_health(self) -> str | None:
         """Warn once if the running recording has stopped reaching the file.

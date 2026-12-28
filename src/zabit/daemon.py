@@ -9,7 +9,7 @@ from pathlib import Path
 
 from zabit.calendar_watcher import GoogleCalendarWatcher, find_due_events
 from zabit.call_detector import CallDetector, detect_active_call_apps
-from zabit.config import AppConfig
+from zabit.config import AppConfig, default_data_dir
 from zabit.controller import PipelineController, PipelineState
 from zabit.tray_ui import run_tray
 from zabit.web_ui import WebUIServer
@@ -95,6 +95,79 @@ class MeetingDaemon:
                 print(f"[zabit] Takvim kontrol hatası: {exc}")
             self._stop_event.wait(interval)
 
+    def enforce_recording_limits(self) -> str:
+        """Stop or warn about a recording that has run too long.
+
+        The call watch stops only the recordings it started itself: a recording
+        started by hand (CLI, tray, panel, global shortcut) is released by
+        nobody, has no upper bound, and grows at about 219 MB an hour. This is
+        the stop that belongs to no person.
+        """
+        if self.controller.state != PipelineState.RECORDING:
+            return "kayit yok"
+        limit = self.cfg.recorder.max_recording_minutes
+        remind = self.cfg.recorder.remind_every_minutes
+        if limit <= 0 and remind <= 0:
+            return "kapali"
+
+        elapsed = self.controller.recording_elapsed_minutes
+
+        if limit > 0 and elapsed >= limit:
+            self.controller.notifier.info(
+                "Kayıt Süresi Doldu",
+                f"{int(elapsed)} dakika sonra kayıt durduruluyor, özet hazırlanıyor.",
+            )
+            self.last_processing_thread = self.controller.stop_and_process()
+            self._call_detector.clear_recording_call()
+            return "durduruldu"
+
+        if remind > 0 and elapsed >= remind:
+            due = int(elapsed // remind) * remind
+            if self.controller.mark_recording_reminder(due):
+                kalan = f", sınıra {max(0, limit - due)} dakika" if limit > 0 else ""
+                self.controller.notifier.info(
+                    "Kayıt Sürüyor",
+                    f"{due} dakikadır kayıttasın{kalan}.",
+                )
+                return "hatirlatildi"
+
+        return "suruyor"
+
+    def scan_unprocessed_recordings(self, recordings_dir: Path | None = None) -> list[Path]:
+        """Recordings left without a transcript, newest last.
+
+        If the daemon dies while recording (reboot, logoff, kill) the WAV stays
+        on disk and the summary never runs. Measured on 16 Dec: a five-minute
+        call recording sat unprocessed for twelve days and nothing said so,
+        because nobody looks in the recordings folder.
+        """
+        base = recordings_dir or (default_data_dir() / "recordings")
+        if not base.is_dir():
+            return []
+        orphans: list[Path] = []
+        for entry in sorted(base.glob("*.wav")):
+            if entry.name.endswith(tuple(f".cikis{n}.wav" for n in range(2, 10))):
+                continue
+            if entry.stat().st_size <= 1024:
+                continue
+            if entry.with_suffix(entry.suffix + ".transcript.txt").exists():
+                continue
+            orphans.append(entry)
+        return orphans
+
+    def report_unprocessed_recordings(self, recordings_dir: Path | None = None) -> int:
+        """Tell the user once, at startup, about recordings that were never summarised."""
+        orphans = self.scan_unprocessed_recordings(recordings_dir)
+        if not orphans:
+            return 0
+        newest = orphans[-1]
+        self.controller.notifier.info(
+            "İşlenmemiş Kayıt Var",
+            f"{len(orphans)} kayıt özetlenmemiş (en yenisi {newest.name}). Panelden yeniden işleyebilirsin.",
+        )
+        print(f"[zabit] İşlenmemiş {len(orphans)} kayıt var: {newest.name}")
+        return len(orphans)
+
     def call_watch_once(self, *, apps: list[str] | None = None) -> str:
         """One tick of the microphone watch; returns what it did.
 
@@ -105,6 +178,9 @@ class MeetingDaemon:
         """
         if self.controller.state == PipelineState.RECORDING:
             self.controller.check_recording_health()
+            sonuc = self.enforce_recording_limits()
+            if sonuc == "durduruldu":
+                return "sure doldu"
         if not self.cfg.recorder.auto_detect_calls:
             return "kapali"
 
@@ -112,6 +188,18 @@ class MeetingDaemon:
         self.last_call_check = time.time()
         self.call_checks += 1
         self.last_seen_apps = list(active)
+        # A recording started by hand during a call should also end with the
+        # call: adopt the app holding the microphone so the release window
+        # applies to it too. Without this the hand-started recording has no
+        # owner for its stop (S8).
+        if (
+            self.controller.state == PipelineState.RECORDING
+            and self.cfg.recorder.auto_stop_calls
+            and active
+            and self._call_detector.tracked_call_app is None
+        ):
+            self._call_detector.mark_recording_call(active[0])
+
         signal = self._call_detector.update(active)
 
         if signal.ended_app and self.controller.state == PipelineState.RECORDING:
@@ -165,7 +253,13 @@ class MeetingDaemon:
         if self.cfg.calendar.enabled:
             self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
             self._poll_thread.start()
-        if self.cfg.recorder.auto_detect_calls:
+        # The watch thread is also what applies the recording limit and the
+        # reminder, so it has to run even when call detection is off.
+        if (
+            self.cfg.recorder.auto_detect_calls
+            or self.cfg.recorder.max_recording_minutes > 0
+            or self.cfg.recorder.remind_every_minutes > 0
+        ):
             self._call_thread = threading.Thread(target=self._call_watch_loop, daemon=True)
             self._call_thread.start()
 
@@ -192,7 +286,14 @@ class MeetingDaemon:
             panel_url = self._web_ui.start()
             print(f"[zabit] Kontrol paneli: {panel_url}")
 
-        if self.cfg.calendar.enabled or self.cfg.recorder.auto_detect_calls:
+        self.report_unprocessed_recordings()
+
+        if (
+            self.cfg.calendar.enabled
+            or self.cfg.recorder.auto_detect_calls
+            or self.cfg.recorder.max_recording_minutes > 0
+            or self.cfg.recorder.remind_every_minutes > 0
+        ):
             self.start_background_poller()
 
         if with_tray:

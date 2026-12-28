@@ -1,0 +1,369 @@
+"""A recording that nobody stops, a daemon that nobody notices, an arm that died.
+
+Each test here pins a failure measured on 28 December 2026 while the pipeline was
+driven from a terminal alias:
+
+* the tray listener ran inline under the controller's lock, so starting a
+  recording froze the panel as well (toggle timed out at 5,8 s, status stopped
+  answering; the same daemon with --no-tray answered in 2,6 s);
+* a hand-started recording had no upper bound and no owner for its stop, because
+  the call watch only stops recordings it started itself;
+* a daemon killed while recording left the WAV behind and the summary never ran,
+  and nothing said so (a five-minute call recording sat unprocessed for twelve
+  days);
+* Windows let a second daemon bind the same port, so requests landed on
+  whichever process the OS picked.
+"""
+
+from __future__ import annotations
+
+import array
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from zabit.config import AppConfig, GeneralConfig, RecorderConfig, VaultConfig
+from zabit.controller import PipelineController, PipelineState
+from zabit.daemon import MeetingDaemon
+from zabit.models import ActionItem, Segment, SummaryResult
+from zabit.recorders.base import RecordingSession
+from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+
+class _FakeRecorder:
+    def __init__(self, wav_path: Path):
+        self._wav_path = wav_path
+        self.is_recording = False
+        self.health_problem = None
+
+    def start(self, output_path: Path | None = None) -> RecordingSession:
+        self.is_recording = True
+        return RecordingSession(
+            output_path=self._wav_path,
+            backend="fake",
+            started_at=datetime.now(),
+            channels=2,
+        )
+
+    def stop(self) -> Path:
+        self.is_recording = False
+        self._wav_path.write_bytes(b"RIFF0000WAVE")
+        return self._wav_path
+
+
+class _FakeNotifier:
+    def __init__(self) -> None:
+        self.infos: list[tuple[str, str]] = []
+
+    def info(self, title: str, body: str) -> None:
+        self.infos.append((title, body))
+
+    def prompt_start_recording(self, meeting_title: str, time_label: str) -> bool:
+        return True
+
+
+def _cfg(tmp_path: Path, **recorder_kwargs) -> AppConfig:
+    (tmp_path / "Projects" / "genc-isek").mkdir(parents=True, exist_ok=True)
+    return AppConfig(
+        general=GeneralConfig(self_name="Emre", language="tr", surface_when_ready="none"),
+        vault=VaultConfig(path=tmp_path, auto_sync=False),
+        recorder=RecorderConfig(**recorder_kwargs),
+    )
+
+
+def _controller(notifier, cfg: AppConfig, recorder: _FakeRecorder) -> PipelineController:
+    return PipelineController(
+        cfg,
+        notifier=notifier,
+        recorder_factory=lambda _c: recorder,
+        transcribe_fn=lambda _r, _p, _l, _s: [
+            Segment(start=0.0, end=2.0, text="Karar yazildi.", speaker="Emre")
+        ],
+        summarize_fn=lambda _tr, _meta, _proj: SummaryResult(
+            project="genc-isek",
+            summary_markdown="## Yonetici Ozeti\n- Karar alindi.",
+            my_tasks=[ActionItem(title="Bir is", owner="Emre", deadline="2026-12-29")],
+        ),
+    )
+
+
+# --- the tray listener must not freeze the caller (defect 11) ---------------
+
+def test_state_listener_runs_off_the_lock(tmp_path: Path):
+    """A listener that blocks must not block `state`, which holds the same lock."""
+    cfg = _cfg(tmp_path)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+
+    icindeyiz = threading.Event()
+    birak = threading.Event()
+    gorulen: list[PipelineState] = []
+
+    def _yavas_dinleyici(state: PipelineState) -> None:
+        gorulen.append(state)
+        icindeyiz.set()
+        birak.wait(5.0)
+
+    controller._on_state_change = _yavas_dinleyici
+    assert controller.start_recording(title="Toplanti") is True
+
+    # The listener is inside its blocking call...
+    assert icindeyiz.wait(2.0), "dinleyici hic cagrilmadi"
+    # ...and the panel can still read the state: this is the deadlock that was
+    # measured with the tray on.
+    basladi = time.monotonic()
+    assert controller.state == PipelineState.RECORDING
+    assert time.monotonic() - basladi < 1.0
+    birak.set()
+    assert gorulen == [PipelineState.RECORDING]
+
+
+# --- a recording nobody stops (S2) -----------------------------------------
+
+def test_daemon_stops_a_recording_that_ran_past_the_limit(tmp_path: Path):
+    cfg = _cfg(tmp_path, auto_detect_calls=False, max_recording_minutes=120)
+    notifier = _FakeNotifier()
+    controller = _controller(notifier, cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    assert daemon.enforce_recording_limits() == "kayit yok"
+
+    controller.start_recording(title="Uzun toplanti")
+    assert daemon.enforce_recording_limits() == "suruyor"
+
+    # Pretend the recording started two hours ago.
+    controller._recording_started_at = time.monotonic() - 121 * 60
+    assert daemon.enforce_recording_limits() == "durduruldu"
+    if daemon.last_processing_thread is not None:
+        daemon.last_processing_thread.join(timeout=20)
+    assert controller.state == PipelineState.IDLE
+    assert any("Kayıt Süresi Doldu" == t for t, _ in notifier.infos)
+
+
+def test_recording_limit_can_be_disabled(tmp_path: Path):
+    cfg = _cfg(tmp_path, auto_detect_calls=False, max_recording_minutes=0)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    controller.start_recording(title="Sinirsiz")
+    controller._recording_started_at = time.monotonic() - 10 * 60 * 60
+    assert daemon.enforce_recording_limits() == "kapali"
+    assert controller.state == PipelineState.RECORDING
+
+
+def test_reminder_fires_once_per_window(tmp_path: Path):
+    cfg = _cfg(tmp_path, auto_detect_calls=False, max_recording_minutes=0, remind_every_minutes=45)
+    notifier = _FakeNotifier()
+    controller = _controller(notifier, cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    controller.start_recording(title="Uzun toplanti")
+    controller._recording_started_at = time.monotonic() - 46 * 60
+    assert daemon.enforce_recording_limits() == "hatirlatildi"
+    # Same window, second tick three seconds later: no second toast.
+    assert daemon.enforce_recording_limits() == "suruyor"
+    assert len([t for t, _ in notifier.infos if t == "Kayıt Sürüyor"]) == 1
+
+
+# --- a hand-started recording during a call (S8) ---------------------------
+
+def test_hand_started_recording_is_adopted_by_the_call_watch(tmp_path: Path):
+    """Started by hand, ended by the call: otherwise nobody ends it."""
+    cfg = _cfg(
+        tmp_path,
+        auto_detect_calls=True,
+        auto_start_calls=True,
+        auto_stop_calls=True,
+        call_release_seconds=10,
+    )
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    controller.start_recording(title="Manuel Toplanti")
+    assert daemon._call_detector.tracked_call_app is None
+
+    daemon.call_watch_once(apps=["MSTeams_8wekyb3d8bbwe"])
+    assert daemon._call_detector.tracked_call_app == "MSTeams_8wekyb3d8bbwe"
+
+    daemon._call_detector.release_seconds = 0.0
+    assert daemon.call_watch_once(apps=[]) == "durduruldu"
+    if daemon.last_processing_thread is not None:
+        daemon.last_processing_thread.join(timeout=20)
+    assert controller.state == PipelineState.IDLE
+
+
+# --- a daemon that died while recording (S4) -------------------------------
+
+def test_scan_finds_recordings_that_were_never_summarised(tmp_path: Path):
+    kayitlar = tmp_path / "recordings"
+    kayitlar.mkdir()
+    oksuz = kayitlar / "2026-12-16_13-24-44-call-chrome-exe.wav"
+    oksuz.write_bytes(b"\0" * 4096)
+    islenmis = kayitlar / "2026-12-28_10-00-00-toplanti.wav"
+    islenmis.write_bytes(b"\0" * 4096)
+    (kayitlar / "2026-12-28_10-00-00-toplanti.wav.transcript.txt").write_text("[00:00] ...")
+    # A side file of an unused output: a valid but empty WAV header, not a meeting.
+    (kayitlar / "2026-12-28_10-00-00-toplanti.cikis2.wav").write_bytes(b"\0" * 44)
+
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    notifier = _FakeNotifier()
+    controller = _controller(notifier, cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    assert daemon.scan_unprocessed_recordings(kayitlar) == [oksuz]
+    assert daemon.report_unprocessed_recordings(kayitlar) == 1
+    assert any(t == "İşlenmemiş Kayıt Var" for t, _ in notifier.infos)
+
+
+def test_scan_says_nothing_when_everything_was_processed(tmp_path: Path):
+    kayitlar = tmp_path / "recordings"
+    kayitlar.mkdir()
+    (kayitlar / "a.wav").write_bytes(b"\0" * 4096)
+    (kayitlar / "a.wav.transcript.txt").write_text("[00:00] ...")
+
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    notifier = _FakeNotifier()
+    controller = _controller(notifier, cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    assert daemon.report_unprocessed_recordings(kayitlar) == 0
+    assert notifier.infos == []
+
+
+# --- a capture arm that died mid-meeting (defect 10, S5) -------------------
+
+class _DyingStream:
+    """Reads `chunks` chunks, then fails the way a vanished endpoint does.
+
+    `chunks=None` never fails: that stands in for the healthy stream a reopen
+    hands back. An early version of this test gave the replacement a large but
+    finite count, it ran out inside 0,2 s of a loop with no device pacing it,
+    and the arm was recovered four times instead of one.
+    """
+
+    def __init__(self, chunks: int | None, payload: bytes):
+        self.kalan = chunks
+        self.payload = payload
+        self.closed = False
+
+    def read(self, frames: int, exception_on_overflow: bool = False) -> bytes:
+        if self.kalan is None:
+            return self.payload
+        if self.kalan <= 0:
+            raise OSError("[Errno -9988] Stream closed")
+        self.kalan -= 1
+        return self.payload
+
+    def stop_stream(self) -> None:
+        self.closed = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_reader_reopens_an_arm_that_died(tmp_path: Path):
+    rec = WindowsWASAPIRecorder()
+    rec.reader_retry_delay = 0.01
+    rec._stop_event.clear()
+    payload = array.array("h", [1000] * 160).tobytes()
+
+    olen = _DyingStream(2, payload)
+    taze = _DyingStream(None, payload)
+    acildi: list[int] = []
+
+    def _reopen():
+        acildi.append(1)
+        return taze
+
+    out_q: queue.Queue[array.array] = queue.Queue(maxsize=64)
+    peak = [0]
+    th = threading.Thread(
+        target=rec._read_loop,
+        args=(olen, 160, 1, rec.sample_rate, out_q, peak),
+        kwargs={"name": "mic", "reopen": _reopen},
+        daemon=True,
+    )
+    th.start()
+    try:
+        # Wait for the reopen to happen and frames to keep arriving after it.
+        son = time.monotonic() + 5.0
+        while time.monotonic() < son and not acildi:
+            time.sleep(0.02)
+        assert acildi, "olen kol hic yeniden acilmadi"
+        assert olen.closed is True
+        onceki = out_q.qsize()
+        time.sleep(0.2)
+        assert out_q.qsize() >= onceki, "yeniden acildiktan sonra veri akmiyor"
+    finally:
+        rec._stop_event.set()
+        th.join(timeout=5)
+
+    assert rec.recovered_readers.get("mic") == 1
+    assert "mic" not in rec.dead_readers
+    # Recovered is reported, not hidden: the meeting has a gap.
+    assert "kurtarildi" in (rec.health_problem or "")
+
+
+def test_reader_gives_up_after_the_retry_limit(tmp_path: Path):
+    rec = WindowsWASAPIRecorder()
+    rec.reader_retry_delay = 0.01
+    rec.reader_retry_limit = 2
+    rec._stop_event.clear()
+    denemeler: list[int] = []
+
+    def _reopen():
+        denemeler.append(1)
+        raise OSError("aygit yok")
+
+    out_q: queue.Queue[array.array] = queue.Queue(maxsize=8)
+    th = threading.Thread(
+        target=rec._read_loop,
+        args=(_DyingStream(0, b""), 160, 1, rec.sample_rate, out_q, [0]),
+        kwargs={"name": "sistem", "reopen": _reopen},
+        daemon=True,
+    )
+    th.start()
+    th.join(timeout=5)
+    assert not th.is_alive()
+    assert len(denemeler) == 2
+    assert "sistem" in rec.dead_readers
+    assert "yeniden acma 2" in rec.dead_readers["sistem"]
+
+
+# --- two daemons on one port (defect 12) -----------------------------------
+
+@pytest.mark.skipif(os.name != "nt", reason="Port paylasimi Windows'a ozgu")
+def test_second_web_ui_cannot_take_the_same_port(tmp_path: Path):
+    from zabit.web_ui import WebUIServer
+
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    birinci = WebUIServer(controller, config_path=tmp_path / "config.toml", port=8791)
+    birinci.start()
+    try:
+        ikinci = WebUIServer(controller, config_path=tmp_path / "config.toml", port=8791)
+        with pytest.raises(RuntimeError) as hata:
+            ikinci.start()
+        assert "dinleniyor" in str(hata.value)
+    finally:
+        birinci.stop()
+
+
+def test_runtime_file_names_the_process_that_owns_the_port(tmp_path: Path):
+    from zabit.web_ui import WebUIServer
+    import json
+
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    srv = WebUIServer(controller, config_path=tmp_path / "config.toml", port=8792)
+    srv.start()
+    try:
+        data = json.loads((tmp_path / "runtime.json").read_text(encoding="utf-8"))
+        assert data["pid"] == os.getpid()
+        assert data["url"].endswith("8792")
+    finally:
+        srv.stop()

@@ -63,11 +63,18 @@ def run_tray(
     icon_holder: dict[str, pystray.Icon] = {}
 
     def _refresh_icon(state: PipelineState) -> None:
+        # The controller calls this from its own notify thread, so a slow or
+        # stuck pystray call costs an icon update and nothing else. Every call
+        # here is still guarded: an exception on this path used to travel back
+        # into the recording code that changed the state.
         ic = icon_holder.get("icon")
         if ic is None:
             return
-        ic.icon = _make_icon_image(_STATE_COLORS[state])
-        ic.title = f"zabit — {_STATE_LABELS[state]}"
+        try:
+            ic.icon = _make_icon_image(_STATE_COLORS[state])
+            ic.title = f"zabit — {_STATE_LABELS[state]}"
+        except Exception:
+            return
         try:
             ic.update_menu()
         except Exception:

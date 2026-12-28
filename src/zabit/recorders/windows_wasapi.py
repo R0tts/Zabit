@@ -10,7 +10,7 @@ import time
 import wave
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from zabit.recorders.base import RecordingSession, default_recording_path
 
@@ -220,12 +220,105 @@ class WindowsWASAPIRecorder:
         self._output_path: Path | None = None
         self._error: Exception | None = None
         self.dead_readers: dict[str, str] = {}
+        self.recovered_readers: dict[str, int] = {}
+        # Reopening is bounded on purpose: an endpoint that is really gone
+        # (unplugged dock, removed device) must not keep a thread spinning for
+        # the rest of the meeting.
+        self.reader_retry_limit = 5
+        self.reader_retry_delay = 1.0
+        self._pa_lock = threading.Lock()
         self.frames_written = 0
         self._last_write = 0.0
 
     @property
     def is_recording(self) -> bool:
         return self._writer_thread is not None and self._writer_thread.is_alive()
+
+    def _read_loop(
+        self,
+        stream: Any,
+        frames: int,
+        ch: int,
+        rate: int,
+        out_q: queue.Queue[array.array],
+        peak_box: list[int],
+        as_float: bool = False,
+        name: str = "",
+        reopen: Callable[[], Any] | None = None,
+    ) -> None:
+        """Pull frames from one capture arm until stop, reopening it if it dies.
+
+        A dead arm used to be the end of that channel for the whole meeting: the
+        name landed in `dead_readers`, the writer kept looping over an empty
+        queue and the file simply stopped growing on that side. Naming it was
+        the 16 Dec fix; reopening it is this one. A sleeping machine, a device
+        switch or a renegotiating Bluetooth endpoint all end the stream the same
+        way, and all three come back.
+        """
+        label = name or "bilinmeyen"
+        denemeler = 0
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    while not self._stop_event.is_set():
+                        raw = stream.read(frames, exception_on_overflow=False)
+                        mono = (
+                            downmix_float32_to_mono_int16(raw, ch)
+                            if as_float
+                            else downmix_to_mono_int16(raw, ch)
+                        )
+                        resampled = resample_mono_int16(mono, rate, self.sample_rate)
+                        if resampled:
+                            peak = max(max(resampled), -min(resampled))
+                            if peak > peak_box[0]:
+                                peak_box[0] = peak
+                        try:
+                            out_q.put_nowait(resampled)
+                        except queue.Full:
+                            pass
+                    return
+                except Exception as exc:  # pragma: no cover - hardware error path
+                    self._error = exc
+                    self.dead_readers[label] = str(exc)
+                    try:
+                        stream.stop_stream()
+                        stream.close()
+                    except Exception:
+                        pass
+                    if reopen is None or self._stop_event.is_set():
+                        return
+                    # Retry inside this handler, not by falling back into the
+                    # read loop: a closed stream raises again immediately and
+                    # that second exception used to overwrite the reopen error,
+                    # so why the arm never came back was unreadable.
+                    taze = None
+                    while denemeler < self.reader_retry_limit and not self._stop_event.is_set():
+                        denemeler += 1
+                        # Backing off matters: a device that just disappeared is
+                        # not back a millisecond later, and a tight retry loop
+                        # would burn a core for the rest of the meeting.
+                        if self._stop_event.wait(min(self.reader_retry_delay * denemeler, 5.0)):
+                            return
+                        try:
+                            taze = reopen()
+                        except Exception as rexc:
+                            self.dead_readers[label] = (
+                                f"{exc} | yeniden acma {denemeler}: {rexc}"
+                            )
+                            taze = None
+                            continue
+                        break
+                    if taze is None:
+                        return
+                    stream = taze
+                    self.recovered_readers[label] = denemeler
+                    self.dead_readers.pop(label, None)
+        finally:
+            try:
+                stream.stop_stream()
+                stream.close()
+            except Exception:
+                pass
 
     def start(self, output_path: Path | None = None) -> RecordingSession:
         if self.is_recording:
@@ -291,6 +384,7 @@ class WindowsWASAPIRecorder:
         self.loopback_formats = {}
         self.side_files = {}
         self.dead_readers = {}
+        self.recovered_readers = {}
         self.frames_written = 0
         self._last_write = time.monotonic()
 
@@ -305,6 +399,7 @@ class WindowsWASAPIRecorder:
 
         sys_specs: list[tuple[Any, int, int, int, queue.Queue[array.array], list[int]]] = []
         sys_queues: list[queue.Queue[array.array]] = []
+        sys_devices: list[int] = []
         for dev in loopback_devs:
             name = str(dev["name"])
             rate = int(dev["defaultSampleRate"])
@@ -336,6 +431,7 @@ class WindowsWASAPIRecorder:
             q: queue.Queue[array.array] = queue.Queue(maxsize=64)
             peak_box = [0]
             sys_specs.append((stream, frames, ch, rate, q, peak_box, as_float))
+            sys_devices.append(int(dev["index"]))
             self.loopback_formats[name] = "float32" if as_float else "int16"
             sys_queues.append(q)
             self._sys_peaks.append(peak_box)
@@ -361,48 +457,6 @@ class WindowsWASAPIRecorder:
         # reported as their own files; joining them here read as if the main
         # channel held all of them.
         self.selected_loopback = self._sys_names[0]
-
-        def _reader(
-            stream: Any,
-            frames: int,
-            ch: int,
-            rate: int,
-            out_q: queue.Queue[array.array],
-            peak_box: list[int],
-            as_float: bool = False,
-            name: str = "",
-        ) -> None:
-            try:
-                while not self._stop_event.is_set():
-                    raw = stream.read(frames, exception_on_overflow=False)
-                    mono = (
-                        downmix_float32_to_mono_int16(raw, ch)
-                        if as_float
-                        else downmix_to_mono_int16(raw, ch)
-                    )
-                    resampled = resample_mono_int16(mono, rate, self.sample_rate)
-                    if resampled:
-                        peak = max(max(resampled), -min(resampled))
-                        if peak > peak_box[0]:
-                            peak_box[0] = peak
-                    try:
-                        out_q.put_nowait(resampled)
-                    except queue.Full:
-                        pass
-            except Exception as exc:  # pragma: no cover - hardware error path
-                self._error = exc
-                # Name the arm that died. A reader used to end here quietly: the
-                # writer kept looping over two empty queues, the file stopped
-                # growing, nothing printed, and the process went on "recording".
-                # Measured on 10 Dec: a recording stopped growing at 21.20.25 and
-                # the only way to see it was the file size.
-                self.dead_readers[name or "bilinmeyen"] = str(exc)
-            finally:
-                try:
-                    stream.stop_stream()
-                    stream.close()
-                except Exception:
-                    pass
 
         def _writer() -> None:
             empty = array.array("h", [0] * int(self.sample_rate * self.chunk_ms / 1000))
@@ -467,19 +521,56 @@ class WindowsWASAPIRecorder:
             except Exception as exc:  # pragma: no cover
                 self._error = exc
 
+        def _make_reopen(dev_index: int, fmt: int, channels: int, rate_hz: int, frames_n: int):
+            """Reopen one capture arm with the parameters it was opened with.
+
+            Serialised on `_pa_lock` and refused once stopping has begun: the
+            terminate race that corrupted the heap on 10 Dec was exactly a
+            PortAudio call made while another thread was tearing the engine down.
+            """
+
+            def _reopen() -> Any:
+                with self._pa_lock:
+                    if self._stop_event.is_set() or self._pa is None:
+                        return None
+                    return self._pa.open(
+                        format=fmt,
+                        channels=channels,
+                        rate=rate_hz,
+                        input=True,
+                        input_device_index=dev_index,
+                        frames_per_buffer=frames_n,
+                    )
+
+            return _reopen
+
         self._output_path = target
         self._mic_thread = threading.Thread(
-            target=_reader,
+            target=self._read_loop,
             args=(mic_stream, mic_frames, mic_ch, mic_rate, mic_q, self._peak_mic),
-            kwargs={"name": "mic"},
+            kwargs={
+                "name": "mic",
+                "reopen": _make_reopen(
+                    int(default_mic["index"]), pyaudio.paInt16, mic_ch, mic_rate, mic_frames
+                ),
+            },
             name="zabit-mic",
             daemon=True,
         )
         self._sys_threads = [
             threading.Thread(
-                target=_reader,
+                target=self._read_loop,
                 args=spec,
-                kwargs={"name": self._sys_names[i]},
+                kwargs={
+                    "name": self._sys_names[i],
+                    "reopen": _make_reopen(
+                        sys_devices[i],
+                        pyaudio.paFloat32 if spec[6] else pyaudio.paInt16,
+                        spec[2],
+                        spec[3],
+                        spec[1],
+                    ),
+                },
                 name=f"zabit-sys-{i}",
                 daemon=True,
             )
@@ -532,6 +623,14 @@ class WindowsWASAPIRecorder:
         if self.dead_readers:
             detail = "; ".join(f"{k}: {v}" for k, v in self.dead_readers.items())
             return f"Kayit kolu dustu ({detail})"
+        if self.recovered_readers:
+            # Recovered is not the same as healthy: the meeting has a gap where
+            # the arm was down, and whoever reads the note should know which
+            # channel lost time rather than wonder why a sentence is missing.
+            detail = "; ".join(
+                f"{k}: {v}. denemede geri geldi" for k, v in self.recovered_readers.items()
+            )
+            return f"Kayit kolu dusup kurtarildi ({detail})"
         if self.is_recording and self._last_write:
             idle = time.monotonic() - self._last_write
             if idle > self.STALL_SECONDS:

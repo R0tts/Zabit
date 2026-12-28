@@ -206,6 +206,11 @@ class CallDetector:
         self._released_since = None
 
     @property
+    def tracked_call_app(self) -> str | None:
+        """App whose recording this detector is responsible for stopping."""
+        return self._tracked_call_app
+
+    @property
     def pending_release_app(self) -> str | None:
         """Tracked app that let the microphone go but is still inside the grace window."""
         return self._tracked_call_app if self._released_since is not None else None

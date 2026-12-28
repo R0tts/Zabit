@@ -109,6 +109,12 @@ class RecorderConfig:
     auto_stop_calls: bool = True  # stop and summarise once it gives the mic back
     call_release_seconds: int = 90  # how long the mic must stay released before stopping
     call_cooldown_seconds: int = 120  # minimum gap before the same app can trigger again
+    # A recording nobody stops has no end: the call watch only stops what it
+    # started itself, a hand-started recording is never released by anyone, and
+    # the file grows at 219 MB/h. These two give the stop an owner that is not a
+    # person. 0 disables each.
+    max_recording_minutes: int = 240  # stop and summarise once a recording runs this long
+    remind_every_minutes: int = 0  # notify every N minutes while recording
 
 
 @dataclass(slots=True)
@@ -266,6 +272,8 @@ class AppConfig:
                 "auto_stop_calls": self.recorder.auto_stop_calls,
                 "call_release_seconds": self.recorder.call_release_seconds,
                 "call_cooldown_seconds": self.recorder.call_cooldown_seconds,
+                "max_recording_minutes": self.recorder.max_recording_minutes,
+                "remind_every_minutes": self.recorder.remind_every_minutes,
             },
             "whisper": whisper_tbl,
             "calendar": {
@@ -337,6 +345,8 @@ def load_config(path: Path | None = None) -> AppConfig:
             auto_stop_calls=bool(rec_raw.get("auto_stop_calls", True)),
             call_release_seconds=max(10, int(rec_raw.get("call_release_seconds", 90))),
             call_cooldown_seconds=max(10, int(rec_raw.get("call_cooldown_seconds", 120))),
+            max_recording_minutes=max(0, int(rec_raw.get("max_recording_minutes", 240))),
+            remind_every_minutes=max(0, int(rec_raw.get("remind_every_minutes", 0))),
         ),
         whisper=WhisperConfig(
             backend=str(wh_raw.get("backend", "local")),
