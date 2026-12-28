@@ -113,6 +113,9 @@ class MeetingDaemon:
         elapsed = self.controller.recording_elapsed_minutes
 
         if limit > 0 and elapsed >= limit:
+            # Printed as well as notified: a toast leaves no trace to measure
+            # afterwards, and this is the arm that ends somebody's meeting.
+            print(f"[zabit] Kayıt süresi doldu ({int(elapsed)} dk), durduruluyor ve özetleniyor.")
             self.controller.notifier.info(
                 "Kayıt Süresi Doldu",
                 f"{int(elapsed)} dakika sonra kayıt durduruluyor, özet hazırlanıyor.",
@@ -125,6 +128,7 @@ class MeetingDaemon:
             due = int(elapsed // remind) * remind
             if self.controller.mark_recording_reminder(due):
                 kalan = f", sınıra {max(0, limit - due)} dakika" if limit > 0 else ""
+                print(f"[zabit] Kayıt {due} dakikadır sürüyor{kalan}.")
                 self.controller.notifier.info(
                     "Kayıt Sürüyor",
                     f"{due} dakikadır kayıttasın{kalan}.",

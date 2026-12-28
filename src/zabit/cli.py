@@ -281,7 +281,14 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
         cfg.whisper.backend = args.backend
 
     daemon = MeetingDaemon(cfg, config_path=cfg_path)
-    daemon.run(with_tray=not args.no_tray, with_ui=not args.no_ui, ui_port=args.port)
+    try:
+        daemon.run(with_tray=not args.no_tray, with_ui=not args.no_ui, ui_port=args.port)
+    except RuntimeError as exc:
+        # A second daemon on a taken port is an ordinary answer, not a crash:
+        # measured 28 Dec, it printed a traceback at the person who typed a
+        # command twice.
+        print(f"[zabit] {exc}")
+        return 1
     return 0
 
 
@@ -290,7 +297,13 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     cfg = load_config(cfg_path)
     controller = PipelineController(cfg)
     server = WebUIServer(controller, config_path=cfg_path, port=args.port)
-    url = server.start()
+    try:
+        url = server.start()
+    except RuntimeError as exc:
+        # Same answer as for a second daemon: the port being taken usually means
+        # the panel the person wants is already running on it.
+        print(f"[zabit] {exc}")
+        return 1
     print(f"Kontrol paneli hazır: {url} (çıkmak için Ctrl+C)")
     if not args.no_browser:
         mode = open_app_window(url, force_browser_tab=bool(args.browser_tab))

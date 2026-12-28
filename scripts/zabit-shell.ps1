@@ -166,6 +166,9 @@ function Invoke-Zabit {
             $d = Get-ZabitDurum -Ayar $ayar
             $yol = if ($d -and $d.last_report) { $d.last_report.note_path } else { $null }
             if (-not $yol) { Write-Host "zabit: bu oturumda yazilmis not yok."; return }
+            # Hangi dosyanin acildigi soylenir: sessizce acilan bir pencere,
+            # acilmamis bir pencereden ayirt edilemiyordu.
+            Write-Host "zabit: aciliyor -> $yol"
             Invoke-Item -LiteralPath $yol
             return
         }
@@ -179,6 +182,18 @@ function Invoke-Zabit {
             return
         }
         '^(panel|ui)$' {
+            # Daemon zaten panelini kendi aciyor: ikinci bir sunucu kaldirmak
+            # yerine calisanin URL'ini aciyoruz. Olculdu (28 Aralik): daemon
+            # koscarken 'zb panel' portu alamayip yigin izi basiyordu. Once
+            # sessizce "calisiyor" gorunuyordu, cunku o sessizlik kusur 12'nin
+            # kendisiydi: iki sunucu ayni portu paylasiyordu.
+            $d = Get-ZabitDurum -Ayar $ayar
+            if ($d) {
+                $url = "http://127.0.0.1:$($ayar.Port)/"
+                Write-Host "zabit: calisan panel aciliyor -> $url"
+                Start-Process $url
+                return
+            }
             Invoke-ZabitCli -Ayar $ayar -ZabitArgs @('ui', '--port', "$($ayar.Port)")
             return
         }
