@@ -245,3 +245,60 @@ def test_reader_accumulates_rms_as_it_reads():
     assert kutu[2] > 0, "hic ornek sayilmadi"
     # A square wave at amplitude 3277 has RMS 3277, i.e. about -20 dBFS.
     assert -21.0 < rec.channel_rms_db["mic"] < -19.0
+
+
+# --- a vault that bans the em dash (28 Dec, defect 23) ----------------------
+#
+# Measured in this vault: every note Zabit wrote tripped its commit hook (three
+# em dashes in a real meeting's note, two in a verification note), so the user
+# could not commit without editing by hand. Saying it in the prompt is the only
+# place it can be fixed: replacing the character afterwards changes the meaning
+# of the sentence, which is exactly what that hook warns about.
+
+
+def _prompt(dil: str, *, avoid: bool) -> str:
+    from zabit.summarizer import MeetingMetadata, build_summary_prompt
+
+    return build_summary_prompt(
+        "[00:00] Emre: Karar alindi.",
+        MeetingMetadata(title="Deneme", date="2026-12-28"),
+        self_name="Emre",
+        language=dil,
+        avoid_em_dash=avoid,
+    )
+
+
+def test_the_em_dash_rule_reaches_the_prompt_in_both_languages():
+    for dil in ("tr", "en"):
+        acik = _prompt(dil, avoid=True)
+        assert "—" in acik, f"{dil}: kural, yasakladigi karakteri gostermeli"
+        assert ("KULLANMA" in acik) or ("Do NOT use" in acik), f"{dil}: kural yazilmadi"
+
+
+def test_the_rule_is_absent_unless_the_vault_asks_for_it():
+    for dil in ("tr", "en"):
+        kapali = _prompt(dil, avoid=False)
+        assert "KULLANMA" not in kapali
+        assert "Do NOT use the em dash" not in kapali
+
+
+def test_the_setting_survives_a_config_round_trip(tmp_path):
+    """Written to TOML and read back: a setting nobody can save is no setting."""
+    import tomli_w
+
+    from zabit.config import load_config, save_config
+
+    yol = tmp_path / "config.toml"
+    yol.write_text(
+        tomli_w.dumps({"vault": {"path": str(tmp_path), "avoid_em_dash": True}}),
+        encoding="utf-8",
+    )
+    cfg = load_config(yol)
+    assert cfg.vault.avoid_em_dash is True
+
+    # And back out again, through the panel's own save path.
+    save_config(cfg, yol)
+    assert load_config(yol).vault.avoid_em_dash is True
+
+    yol.write_text(tomli_w.dumps({"vault": {"path": str(tmp_path)}}), encoding="utf-8")
+    assert load_config(yol).vault.avoid_em_dash is False

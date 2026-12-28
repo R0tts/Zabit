@@ -30,8 +30,24 @@ def build_summary_prompt(
     self_name: str = "Me",
     known_projects: Sequence[str] = (),
     language: str = "en",
+    avoid_em_dash: bool = False,
 ) -> str:
     """Build the summarization prompt with untrusted-data framing (EN or TR)."""
+    # A vault may ban the em dash and enforce it with a commit hook; saying so
+    # here is cheaper than rewriting the note afterwards, where replacing the
+    # character mechanically would change what the sentence means.
+    em_dash_tr = (
+        "\n- Uzun tire (—) KULLANMA. Yerine iki nokta, noktali virgul, virgul ya da "
+        "ayri bir cumle kur; kisa tire (-) serbest."
+        if avoid_em_dash
+        else ""
+    )
+    em_dash_en = (
+        "\n- Do NOT use the em dash (—). Use a colon, a semicolon, a comma or a separate "
+        "sentence instead; the hyphen (-) is fine."
+        if avoid_em_dash
+        else ""
+    )
     attendees_str = ", ".join(metadata.attendees) if metadata.attendees else "Not specified"
     projects_str = ", ".join(known_projects) if known_projects else "(none)"
     description_block = metadata.description.strip() or "None"
@@ -94,7 +110,7 @@ En sona, Markdown gövdesinden sonra tam olarak şu işaretçiler arasında geç
 Kurallar:
 - `my_tasks` dizisine YALNIZCA `{self_name}` kişisine düşen görevleri koy (başkalarının görevlerini koyma).
 - Transkriptte geçmeyen tarih veya bilgi uydurma; deadline konuşulmadıysa `"belirsiz"` yaz.
-- `project` değeri ya yukarıdaki mevcut proje klasörlerinden biriyle birebir aynı olmalı ya da `"inbox"` olmalı.
+- `project` değeri ya yukarıdaki mevcut proje klasörlerinden biriyle birebir aynı olmalı ya da `"inbox"` olmalı.{em_dash_tr}
 
 <transcript>
 {transcript}
@@ -156,7 +172,7 @@ After the Markdown body, append a valid JSON object strictly between these exact
 Rules:
 - Put ONLY tasks belonging to `{self_name}` in `my_tasks` (never other people's tasks).
 - Never invent dates or facts not in the transcript; use `"tbd"` if no deadline was mentioned.
-- `project` must match one of the existing vault project folder names verbatim, or `"inbox"`.
+- `project` must match one of the existing vault project folder names verbatim, or `"inbox"`.{em_dash_en}
 
 <transcript>
 {transcript}
@@ -239,6 +255,7 @@ def summarize_with_claude(
     self_name: str = "Me",
     known_projects: Sequence[str] = (),
     language: str = "en",
+    avoid_em_dash: bool = False,
     claude_command: str = "claude",
     timeout_seconds: int = 300,
 ) -> SummaryResult:
@@ -254,6 +271,7 @@ def summarize_with_claude(
         self_name=self_name,
         known_projects=known_projects,
         language=language,
+        avoid_em_dash=avoid_em_dash,
     )
 
     proc = _proc.run(
@@ -400,6 +418,7 @@ def summarize_with_fallback(
     self_name: str = "Me",
     known_projects: Sequence[str] = (),
     language: str = "en",
+    avoid_em_dash: bool = False,
     provider_runners: dict[str, Callable[[str], SummaryResult]] | None = None,
 ) -> SummaryResult:
     """Try primary summarizer, then fallback providers; optionally write raw draft if all fail."""
@@ -409,6 +428,7 @@ def summarize_with_fallback(
         self_name=self_name,
         known_projects=known_projects,
         language=language,
+        avoid_em_dash=avoid_em_dash,
     )
 
     chain: list[str] = []

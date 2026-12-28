@@ -92,6 +92,11 @@ class VaultConfig:
     inbox_dir: str = "Inbox"
     approval_queue: str = "Pending-Tasks.md"
     auto_sync: bool = True
+    # Some vaults ban the em dash outright and enforce it with a commit hook.
+    # Measured on 28 Dec in this one: every note Zabit wrote tripped that hook
+    # (three em dashes in a real meeting's note, two in a verification note),
+    # so the user could not commit without editing the note by hand first.
+    avoid_em_dash: bool = False
 
 
 @dataclass(slots=True)
@@ -256,6 +261,7 @@ class AppConfig:
                 "meetings_subdir": self.vault.meetings_subdir,
                 "inbox_dir": self.vault.inbox_dir,
                 "approval_queue": self.vault.approval_queue,
+                "avoid_em_dash": self.vault.avoid_em_dash,
                 "auto_sync": self.vault.auto_sync,
             },
             "recorder": {
@@ -329,6 +335,7 @@ def load_config(path: Path | None = None) -> AppConfig:
             meetings_subdir=str(vault_raw.get("meetings_subdir", "Meetings")),
             inbox_dir=str(vault_raw.get("inbox_dir", "Inbox")),
             approval_queue=str(vault_raw.get("approval_queue", "Pending-Tasks.md")),
+            avoid_em_dash=bool(vault_raw.get("avoid_em_dash", False)),
             auto_sync=bool(vault_raw.get("auto_sync", True)),
         ),
         recorder=RecorderConfig(

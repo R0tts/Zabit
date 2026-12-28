@@ -265,6 +265,7 @@ class PipelineController:
             self_name=self.cfg.general.self_name,
             known_projects=known_projects,
             language=self.cfg.general.language,
+            avoid_em_dash=self.cfg.vault.avoid_em_dash,
         )
 
     def switch_recorder_backend(self, backend: str) -> None:
