@@ -239,6 +239,12 @@ def test_hand_started_recording_is_adopted_by_the_call_watch(tmp_path: Path):
     assert controller.state == PipelineState.IDLE
 
 
+def _gecmise_al(yol: Path, saniye: float) -> None:
+    """Age a file so the orphan scan stops reading it as "still recording"."""
+    damga = time.time() - saniye
+    os.utime(yol, (damga, damga))
+
+
 # --- a daemon that died while recording (S4) -------------------------------
 
 def test_scan_finds_recordings_that_were_never_summarised(tmp_path: Path):
@@ -246,6 +252,8 @@ def test_scan_finds_recordings_that_were_never_summarised(tmp_path: Path):
     kayitlar.mkdir()
     oksuz = kayitlar / "2026-12-16_13-24-44-call-chrome-exe.wav"
     oksuz.write_bytes(b"\0" * 4096)
+    # Nobody has written to it for an hour: a recording in progress is excluded.
+    _gecmise_al(oksuz, 3600)
     islenmis = kayitlar / "2026-12-28_10-00-00-toplanti.wav"
     islenmis.write_bytes(b"\0" * 4096)
     (kayitlar / "2026-12-28_10-00-00-toplanti.wav.transcript.txt").write_text("[00:00] ...")
@@ -411,3 +419,79 @@ def test_runtime_file_names_the_process_that_owns_the_port(tmp_path: Path):
         assert data["url"].endswith("8792")
     finally:
         srv.stop()
+
+
+# --- a recording in progress is not an orphan (28 Dec) ---------------------
+
+def test_the_file_being_recorded_is_not_an_orphan(tmp_path: Path):
+    """`zb durum` called the live meeting an unprocessed recording.
+
+    Freshness cannot do this job: NTFS writes the modified timestamp lazily and
+    the live file's stamp was eleven minutes behind while it grew every second.
+    """
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    controller.start_recording(title="Canli Toplanti")
+    aktif = controller.active_recording_path
+    assert aktif is not None, "kaydedilen dosyanin yolu disari verilmiyor"
+
+    aktif.parent.mkdir(parents=True, exist_ok=True)
+    aktif.write_bytes(b"\x00" * 200_000)
+    oksuz = aktif.parent / "2026-12-16_09-02-11-call-chrome-exe.wav"
+    oksuz.write_bytes(b"\x00" * 200_000)
+
+    bulunan = daemon.scan_unprocessed_recordings(aktif.parent)
+    assert bulunan == [oksuz], f"beklenen tek oksuz, bulunan: {[p.name for p in bulunan]}"
+
+
+def test_an_abandoned_recording_is_an_orphan_once_the_pipeline_lets_go(tmp_path: Path):
+    """The same file counts, once no pipeline holds it."""
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    controller.start_recording(title="Yarida Kalan")
+    aktif = controller.active_recording_path
+    assert aktif is not None
+    aktif.parent.mkdir(parents=True, exist_ok=True)
+    aktif.write_bytes(b"\x00" * 200_000)
+    assert daemon.scan_unprocessed_recordings(aktif.parent) == []
+
+    # A daemon that died leaves no pipeline behind, so a fresh one sees the file.
+    yeni_controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec2.wav"))
+    yeni_daemon = MeetingDaemon(cfg, controller=yeni_controller, watcher=object())  # type: ignore[arg-type]
+    assert yeni_controller.active_recording_path is None
+    assert yeni_daemon.scan_unprocessed_recordings(aktif.parent) == [aktif]
+
+
+def test_tests_never_touch_the_real_config_directory():
+    """The guard behind the accident that cost a live recording's CSRF token.
+
+    A pytest run wrote and then deleted runtime.json in the user's own config
+    directory, because one test built a WebUIServer without a config_path. The
+    daemon recording a live meeting lost its token with it and `zb` could no
+    longer stop the recording.
+    """
+    from zabit import config as config_module
+    from zabit.web_ui import WebUIServer
+
+    gercek = Path(os.environ.get("APPDATA", "")) / "zabit"
+    izole = config_module.default_config_path()
+    assert gercek not in izole.parents, f"testler gercek dizine bakiyor: {izole}"
+
+    cfg = _cfg(izole.parent)
+    sunucu = WebUIServer(
+        _controller(_FakeNotifier(), cfg, _FakeRecorder(izole.parent / "rec.wav")), port=0
+    )
+    assert gercek not in sunucu.config_path.parents
+    assert gercek not in sunucu._runtime_file().parents
+
+    # Recordings too: leaving this one out dropped four fake WAVs into the
+    # user's own recordings folder, beside a meeting that was being recorded.
+    from zabit.recorders.base import default_recording_path
+
+    gercek_kayit = Path(os.environ.get("LOCALAPPDATA", "")) / "zabit"
+    kayit = default_recording_path("kapi denemesi")
+    assert gercek_kayit not in kayit.parents, f"testler gercek kayit dizinine yaziyor: {kayit}"

@@ -56,21 +56,49 @@ function Get-ZabitAyar {
     }
 }
 
+function Repair-ZabitRuntime {
+    <#  Panel cevap veriyor ama runtime.json yok: token panelin kendi HTML'inde
+        gomulu oldugu icin dosya oradan yeniden kurulabilir.  #>
+    param($Ayar, [string]$Url)
+    try {
+        $html = (Invoke-WebRequest -Uri "$Url/" -TimeoutSec 8 -UseBasicParsing).Content
+        if ($html -notmatch 'const CSRF_TOKEN = "([^"]+)"') { return $false }
+        $token = $Matches[1]
+        $surecId = (Get-NetTCPConnection -LocalPort $Ayar.Port -State Listen -ErrorAction SilentlyContinue |
+                    Select-Object -First 1).OwningProcess
+        $govde = @{ url = $Url; csrf = $token; pid = $surecId } | ConvertTo-Json -Compress
+        Set-Content -Path (Join-Path $Ayar.ConfigDir 'runtime.json') -Value $govde -Encoding utf8 -NoNewline
+        Write-Host "zabit: runtime.json eksikti, panelden yeniden kuruldu." -ForegroundColor DarkGray
+        return $true
+    } catch { return $false }
+}
+
 function Get-ZabitDurum {
-    <#  Calisan daemon/ui varsa /api/status govdesini doner, yoksa $null.  #>
+    <#  Calisan daemon/ui varsa /api/status govdesini doner, yoksa $null.
+
+        runtime.json tek dogruluk kaynagi DEGIL: dosya yoksa bile porta
+        soruluyor. Sebebi olculdu (28 Aralik): bir pytest kosumu gercek
+        yapilandirma dizinindeki runtime.json'u silmisti ve o sirada CANLI bir
+        toplanti kaydediliyordu. Daemon sapsaglamdi, panel 200 donuyordu, ama
+        kabuk "daemon yok" dedi; 'zb' kaydi durduramadi, cunku CSRF o dosyayla
+        birlikte gitmisti.  #>
     param($Ayar)
     $rt = Join-Path $Ayar.ConfigDir 'runtime.json'
-    if (-not (Test-Path $rt)) { return $null }
+    $url = $null
+    if (Test-Path $rt) {
+        try { $url = ((Get-Content $rt -Raw -Encoding UTF8 | ConvertFrom-Json).url).TrimEnd('/') } catch { $url = $null }
+    }
+    if (-not $url) { $url = "http://127.0.0.1:$($Ayar.Port)" }
     try {
-        $data = Get-Content $rt -Raw -Encoding UTF8 | ConvertFrom-Json
-        $url = ($data.url).TrimEnd('/')
-        return Invoke-RestMethod -Uri "$url/api/status" -TimeoutSec 3
+        $durum = Invoke-RestMethod -Uri "$url/api/status" -TimeoutSec 3
     } catch {
         # Daemon olmus ama dosya kalmis: bayat runtime.json sonraki toggle'a
         # "Gecersiz CSRF token" dedirtir, o yuzden burada siliniyor.
-        Remove-Item $rt -Force -ErrorAction SilentlyContinue
+        if (Test-Path $rt) { Remove-Item $rt -Force -ErrorAction SilentlyContinue }
         return $null
     }
+    if (-not (Test-Path $rt)) { $null = Repair-ZabitRuntime -Ayar $Ayar -Url $url }
+    return $durum
 }
 
 function Start-ZabitDaemon {
@@ -108,11 +136,18 @@ function Start-ZabitDaemon {
 function Get-ZabitOksuz {
     <#  Islenmemis kayitlar: yaninda .transcript.txt olmayan .wav dosyalari.
         Daemon olurse ya da makine yeniden baslarsa kayit dosyasi kalir ama ozet
-        hic kosmaz ve bunu soyleyen kimse yoktur.  #>
-    param($Ayar)
+        hic kosmaz ve bunu soyleyen kimse yoktur.
+
+        O ANDA KAYDEDILEN dosya oksuz degildir: 28 Aralik'ta 'zb durum', daemon'un
+        o anda kaydettigi toplanti icin "1 islenmemis kayit" dedi. Tazelik ayirt
+        etmiyor, cunku NTFS degisiklik damgasini tembel yaziyor: canli dosyanin
+        damgasi on bir dakika geride kaldigi halde dosya her saniye buyuyordu.
+        Hangi dosyanin canli oldugunu daemon biliyor, $Aktif ondan gelir.  #>
+    param($Ayar, [string]$Aktif)
     if (-not (Test-Path $Ayar.Kayitlar)) { return @() }
     Get-ChildItem -Path $Ayar.Kayitlar -Filter '*.wav' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch '\.cikis[0-9]+\.wav$' -and $_.Length -gt 1024 } |
+        Where-Object { -not $Aktif -or $_.FullName -ne $Aktif } |
         Where-Object { -not (Test-Path ($_.FullName + '.transcript.txt')) } |
         Sort-Object LastWriteTime
 }
@@ -126,8 +161,8 @@ function Invoke-ZabitCli {
 }
 
 function Write-ZabitOksuzUyarisi {
-    param($Ayar)
-    $oksuz = @(Get-ZabitOksuz -Ayar $Ayar)
+    param($Ayar, [string]$Aktif)
+    $oksuz = @(Get-ZabitOksuz -Ayar $Ayar -Aktif $Aktif)
     if ($oksuz.Count -eq 0) { return }
     $en = $oksuz[0]
     Write-Host ("zabit: " + $oksuz.Count + " islenmemis kayit var (en eskisi " + $en.LastWriteTime.ToString('d MMM HH:mm') + ", " + [int]($en.Length/1MB) + " MB). '" + $Ayar.Alias + " kurtar' ile isle.") -ForegroundColor Yellow
@@ -159,7 +194,7 @@ function Invoke-Zabit {
             if ($d.channel_levels)   { Write-Host ("seviye  : " + $d.channel_levels) }
             if ($d.last_error)       { Write-Host ("hata    : " + $d.last_error) -ForegroundColor Yellow }
             if ($d.last_report)      { Write-Host ("son not : " + $d.last_report.note_path) }
-            Write-ZabitOksuzUyarisi -Ayar $ayar
+            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif $d.active_recording
             return
         }
         '^(son|note)$' {
@@ -173,7 +208,9 @@ function Invoke-Zabit {
             return
         }
         '^(kurtar|recover)$' {
-            $oksuz = @(Get-ZabitOksuz -Ayar $ayar)
+            # Daemon kaydederken o dosyayi islemeye kalkmak kaydi bozardi.
+            $aktif = (Get-ZabitDurum -Ayar $ayar).active_recording
+            $oksuz = @(Get-ZabitOksuz -Ayar $ayar -Aktif $aktif)
             if ($oksuz.Count -eq 0) { Write-Host "zabit: islenmemis kayit yok."; return }
             $hedef = $oksuz[0]
             Write-Host ("zabit: isleniyor -> " + $hedef.Name + " (" + [int]($hedef.Length/1MB) + " MB, " + $hedef.LastWriteTime.ToString('yyyy-MM-dd HH:mm') + ")")
@@ -276,7 +313,7 @@ function Invoke-Zabit {
     if (-not $hataliMi) {
         $cikti | Where-Object { $_ -is [string] -and $_ } | ForEach-Object { Write-Host $_ }
         if (($cikti -join ' ') -match 'started') {
-            Write-ZabitOksuzUyarisi -Ayar $ayar
+            Write-ZabitOksuzUyarisi -Ayar $ayar -Aktif (Get-ZabitDurum -Ayar $ayar).active_recording
         }
         return
     }

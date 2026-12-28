@@ -134,6 +134,13 @@ class WebUIServer:
             "live_notes": self.controller.live_notes,
             "last_error": self.controller.last_error,
             "channel_levels": self.controller.last_channel_levels,
+            # The shell's orphan scan needs to know which file is live, or it
+            # reports the meeting being recorded as an unprocessed recording.
+            "active_recording": (
+                str(self.controller.active_recording_path)
+                if self.controller.active_recording_path is not None
+                else None
+            ),
             "last_summary_markdown": self.controller.last_summary_markdown,
             "last_share_text": self.controller.last_share_text,
             "last_report": (

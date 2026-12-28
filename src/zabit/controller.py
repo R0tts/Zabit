@@ -94,6 +94,7 @@ class PipelineController:
         self._end_prompted = False
         self._health_warned = False
         self._recording_started_at: float | None = None
+        self._active_recording_path: Path | None = None
         self._reminded_minutes = 0
         # State-change listeners run on their own thread. The tray listener
         # touches pystray, and on Windows that call waits for the tray's own
@@ -181,6 +182,21 @@ class PipelineController:
     def last_report(self) -> WriteReport | None:
         with self._lock:
             return self._last_report
+
+    @property
+    def active_recording_path(self) -> Path | None:
+        """The WAV this pipeline is recording into, or still summarising from.
+
+        The orphan scan needs it. Measured on 28 Dec: `zb durum` reported the
+        meeting being recorded at that moment as "1 unprocessed recording",
+        because a recording in progress has no transcript yet by definition.
+        Freshness cannot stand in for this: NTFS writes the modified timestamp
+        lazily, and the live file's stamp was eleven minutes behind.
+        """
+        with self._lock:
+            if self._state == PipelineState.IDLE:
+                return None
+            return self._active_recording_path
 
     @property
     def last_channel_levels(self) -> str:
@@ -284,6 +300,7 @@ class PipelineController:
             session = rec.start(out_path)
 
             self._recorder = rec
+            self._active_recording_path = out_path
             self._active_event = event
             self._active_metadata = MeetingMetadata(
                 title=meeting_title,

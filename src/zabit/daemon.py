@@ -144,15 +144,29 @@ class MeetingDaemon:
         on disk and the summary never runs. Measured on 16 Dec: a five-minute
         call recording sat unprocessed for twelve days and nothing said so,
         because nobody looks in the recordings folder.
+
+        The file being recorded right now is not an orphan. Measured on 28 Dec:
+        `zb durum` told the user "1 unprocessed recording" about the meeting the
+        daemon was recording at that moment. Freshness cannot tell them apart,
+        because NTFS writes the modified timestamp lazily: the live file's stamp
+        was eleven minutes behind while the file itself grew every second. The
+        pipeline knows which file it holds, so that is what gets excluded.
         """
         base = recordings_dir or (default_data_dir() / "recordings")
         if not base.is_dir():
             return []
+        aktif = self.controller.active_recording_path
         orphans: list[Path] = []
         for entry in sorted(base.glob("*.wav")):
             if entry.name.endswith(tuple(f".cikis{n}.wav" for n in range(2, 10))):
                 continue
-            if entry.stat().st_size <= 1024:
+            if aktif is not None and entry == aktif:
+                continue
+            try:
+                bilgi = entry.stat()
+            except OSError:
+                continue
+            if bilgi.st_size <= 1024:
                 continue
             if entry.with_suffix(entry.suffix + ".transcript.txt").exists():
                 continue
