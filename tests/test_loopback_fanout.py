@@ -47,9 +47,9 @@ DEFAULT_SPEAKERS = {"index": 7, "name": "Speakers (Intel Smart Sound Technology 
 
 
 def test_side_file_sits_next_to_the_recording_and_is_numbered():
-    main = pathlib.Path(r"C:\kayitlar\isek-2026-12-10.wav")
-    assert side_file_for(main, 2) == pathlib.Path(r"C:\kayitlar\isek-2026-12-10.cikis2.wav")
-    assert side_file_for(main, 3).name == "isek-2026-12-10.cikis3.wav"
+    main = pathlib.Path("kayitlar") / "toplanti-2026-12-10.wav"
+    assert side_file_for(main, 2) == pathlib.Path("kayitlar") / "toplanti-2026-12-10.cikis2.wav"
+    assert side_file_for(main, 3).name == "toplanti-2026-12-10.cikis3.wav"
 
 
 def test_side_file_keeps_an_extension_even_without_one_on_the_target():
