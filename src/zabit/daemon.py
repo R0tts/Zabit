@@ -121,7 +121,9 @@ class MeetingDaemon:
                 f"{int(elapsed)} dakika sonra kayıt durduruluyor, özet hazırlanıyor.",
             )
             self.last_processing_thread = self.controller.stop_and_process()
-            self._call_detector.clear_recording_call()
+            # Tracking is deliberately kept: the call is still going on, and
+            # clearing it here let the same call start a second recording as
+            # soon as the cooldown passed.
             return "durduruldu"
 
         if remind > 0 and elapsed >= remind:
@@ -210,9 +212,12 @@ class MeetingDaemon:
         # call: adopt the app holding the microphone so the release window
         # applies to it too. Without this the hand-started recording has no
         # owner for its stop (S8).
+        #
+        # Adoption does not depend on auto_stop_calls, because it does two jobs:
+        # it owns the stop, and it marks the call as already recorded so it
+        # cannot trigger a second recording after the user stops by hand.
         if (
             self.controller.state == PipelineState.RECORDING
-            and self.cfg.recorder.auto_stop_calls
             and active
             and self._call_detector.tracked_call_app is None
         ):

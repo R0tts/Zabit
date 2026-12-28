@@ -495,3 +495,117 @@ def test_tests_never_touch_the_real_config_directory():
     gercek_kayit = Path(os.environ.get("LOCALAPPDATA", "")) / "zabit"
     kayit = default_recording_path("kapi denemesi")
     assert gercek_kayit not in kayit.parents, f"testler gercek kayit dizinine yaziyor: {kayit}"
+
+
+# --- a hand-stopped meeting recording itself again (28 Dec, defect 20) ------
+#
+# Measured on a live Zoom call: the user stopped the recording with `zb`, the
+# note was written, and five minutes later the daemon opened a second recording
+# of the same call, because Zoom still held the microphone and the cooldown had
+# passed. It ran to 17 MB before anyone looked. Stopping by hand has to mean
+# "not this call", without costing the recording that was already made.
+
+
+def test_stopping_by_hand_does_not_start_the_same_call_again(tmp_path: Path, opened_documents):
+    cfg = _cfg(tmp_path, auto_detect_calls=True, auto_start_calls=True)
+    notifier = _FakeNotifier()
+    controller = _controller(notifier, cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+
+    # The user starts the recording by hand while the call is already running.
+    assert controller.start_recording(title="Canli Zoom") is True
+    assert daemon.call_watch_once(apps=["Zoom.exe"]) == "degisiklik yok"
+    assert daemon._call_detector.tracked_call_app == "Zoom.exe", "cagri sahiplenilmedi"
+
+    # ... and stops it by hand. The summary runs: nothing is lost.
+    th = controller.stop_and_process()
+    if th is not None:
+        th.join(timeout=20)
+    assert controller.state == PipelineState.IDLE
+    assert controller.last_report is not None, "elle durdurmada ozet yazilmadi"
+
+    # Zoom keeps the microphone. Age the detector's own bookkeeping so the
+    # sustained window and the cooldown are both satisfied: without that the
+    # tick cannot produce a start signal at all and the test would pass whether
+    # or not the fix is there (measured: removing the fix kept it green).
+    dedektor = daemon._call_detector
+    dedektor._cooldown_until.clear()
+    for _ in range(5):
+        dedektor._first_seen["Zoom.exe"] = time.monotonic() - (dedektor.sustained_seconds + 5)
+        sonuc = daemon.call_watch_once(apps=["Zoom.exe"])
+        assert sonuc != "baslatildi", "ayni cagri icin ikinci kayit basladi"
+    assert controller.state == PipelineState.IDLE
+    assert dedektor.tracked_call_app == "Zoom.exe", "cagri hala sahiplenilmis olmali"
+
+
+def test_the_next_call_still_starts_once_the_microphone_is_released(tmp_path: Path, opened_documents):
+    """The block is per call, not a permanent mute."""
+    cfg = _cfg(tmp_path, auto_detect_calls=True, auto_start_calls=True, call_release_seconds=10)
+    controller = _controller(_FakeNotifier(), cfg, _FakeRecorder(tmp_path / "rec.wav"))
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+    dedektor = daemon._call_detector
+
+    controller.start_recording(title="Birinci Cagri")
+    daemon.call_watch_once(apps=["Zoom.exe"])
+    th = controller.stop_and_process()
+    if th is not None:
+        th.join(timeout=20)
+    assert daemon.call_watch_once(apps=["Zoom.exe"]) != "baslatildi"
+
+    # Zoom lets go; after the release window the detector forgets this call.
+    simdi = time.monotonic()
+    dedektor.update([], now=simdi)
+    dedektor.update([], now=simdi + cfg.recorder.call_release_seconds + 1)
+    assert dedektor.tracked_call_app is None, "mikrofon birakildiginda takip temizlenmedi"
+
+    # A genuinely new call is recorded again.
+    dedektor._cooldown_until.clear()
+    sonrasi = simdi + cfg.recorder.call_release_seconds + 2
+    dedektor.update(["Zoom.exe"], now=sonrasi)
+    sinyal = dedektor.update(["Zoom.exe"], now=sonrasi + dedektor.sustained_seconds + 1)
+    assert sinyal.started_app == "Zoom.exe", "yeni cagri hic algilanmadi"
+
+
+def test_an_empty_transcript_is_still_recorded_as_a_result(tmp_path: Path, opened_documents):
+    """Otherwise the same recording is reported as unprocessed forever.
+
+    Measured on 28 Dec: a recording of an empty room transcribed to nothing, the
+    cache file was never written, and `zb durum` kept saying "1 unprocessed
+    recording"; `zb kurtar` would transcribe it again and fail the same way.
+    """
+    cfg = _cfg(tmp_path, auto_detect_calls=False)
+    ses = tmp_path / "recordings" / "2026-12-28_13-17-00-bos-oda.wav"
+    ses.parent.mkdir(parents=True, exist_ok=True)
+    ses.write_bytes(b"\x00" * 200_000)
+
+    cagri_sayisi = {"n": 0}
+
+    def _bos_transkript(*_a, **_k):
+        cagri_sayisi["n"] += 1
+        return []
+
+    controller = PipelineController(
+        cfg,
+        notifier=_FakeNotifier(),
+        recorder_factory=lambda _c: _FakeRecorder(tmp_path / "rec.wav"),
+        transcribe_fn=_bos_transkript,
+        summarize_fn=lambda _tr, _meta, _proj: SummaryResult(
+            project="genc-isek", summary_markdown="## Ozet", my_tasks=[]
+        ),
+    )
+    daemon = MeetingDaemon(cfg, controller=controller, watcher=object())  # type: ignore[arg-type]
+    assert daemon.scan_unprocessed_recordings(ses.parent) == [ses]
+
+    th = controller.reprocess_recording(ses)
+    if th is not None:
+        th.join(timeout=20)
+    assert controller.last_error is not None, "bos transkript hata olarak bildirilmeliydi"
+    onbellek = ses.with_suffix(ses.suffix + ".transcript.txt")
+    assert onbellek.exists(), "bos transkript hic kaydedilmedi"
+    assert daemon.scan_unprocessed_recordings(ses.parent) == [], "kayit hala oksuz gorunuyor"
+
+    # A second attempt must not transcribe the same silence again.
+    th = controller.reprocess_recording(ses)
+    if th is not None:
+        th.join(timeout=20)
+    assert cagri_sayisi["n"] == 1, f"Whisper ikinci kez kostu ({cagri_sayisi['n']} cagri)"

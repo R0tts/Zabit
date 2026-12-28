@@ -377,15 +377,23 @@ class PipelineController:
                     self.cfg.general.self_name,
                 )
                 transcript = format_transcript(segments)
-                if not transcript.strip():
-                    raise RuntimeError("Transkript boş çıktı; ses kaydı konuşma içermiyor olabilir.")
-
-                # Cache raw transcript right next to the audio file so Whisper never has to re-run
+                # The cache is written before the empty check, and for an empty
+                # result too. Measured on 28 Dec: a recording of an empty room
+                # transcribed to nothing, so no cache file was written, and the
+                # orphan scan kept reporting it as "1 unprocessed recording"
+                # forever; `zb kurtar` would transcribe it again and fail again.
+                # A transcript that was produced and came out empty is a result,
+                # not a missing step.
                 transcript_cache = audio_path.with_suffix(audio_path.suffix + ".transcript.txt")
+                # Empty on purpose when nothing was said: a placeholder line
+                # would read as a real transcript on the next run.
                 try:
                     transcript_cache.write_text(transcript, encoding="utf-8")
                 except OSError:
                     pass
+
+                if not transcript.strip():
+                    raise RuntimeError("Transkript boş çıktı; ses kaydı konuşma içermiyor olabilir.")
 
                 with self._lock:
                     self._processing_stage = "summarizing"
@@ -519,11 +527,16 @@ class PipelineController:
                         self.cfg.general.self_name,
                     )
                     transcript = format_transcript(segments)
-                    if transcript.strip():
-                        try:
-                            transcript_cache.write_text(transcript, encoding="utf-8")
-                        except OSError:
-                            pass
+                    # Written for an empty result too, for the same reason as
+                    # in stop_and_process: without it `zb kurtar` transcribes
+                    # the same silent recording again on every run and the
+                    # orphan scan never stops reporting it. The file stays
+                    # empty on purpose: a placeholder line would come back as a
+                    # non-empty transcript on the next run and be summarised.
+                    try:
+                        transcript_cache.write_text(transcript, encoding="utf-8")
+                    except OSError:
+                        pass
 
                 if not transcript.strip():
                     raise RuntimeError("Transkript boş çıktı.")

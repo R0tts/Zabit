@@ -248,6 +248,17 @@ class CallDetector:
 
         started: str | None = None
         for app in active_apps:
+            if app == self._tracked_call_app:
+                # This call has already had its recording. Starting another one
+                # while the same app still holds the microphone is what made a
+                # hand-stopped meeting record itself again: measured on 28 Dec,
+                # the user stopped the recording of a live Zoom call, the note
+                # was written, and five minutes later the daemon opened a second
+                # recording of the same call and ran for 17 MB before anyone
+                # noticed. Stopping by hand means "not this call"; the slate is
+                # wiped only when the app lets go of the microphone, which the
+                # ended-call arm above does.
+                continue
             if ts < self._cooldown_until.get(app, 0.0):
                 continue
             first = self._first_seen.setdefault(app, ts)

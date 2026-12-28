@@ -240,8 +240,38 @@ function Invoke-Zabit {
             # python/zabit adli bir sure durduruluyor.
             $d = Get-ZabitDurum -Ayar $ayar
             if (-not $d) { Write-Host "zabit: calisan daemon yok."; return }
-            if ($d.state -eq 'recording' -or $d.state -eq 'processing') {
-                Write-Host "zabit: su an $($d.state) durumunda, once kaydi bitir ('$($ayar.Alias)')." -ForegroundColor Yellow
+            # Toplanti icinde 'kapat' demek tek adim olmali: kayit bitirilir,
+            # ozet BEKLENIR, sonra daemon durur. Yarida kesmek 47 dakikalik bir
+            # kaydin notunu hic yazdirmazdi; iki adim istemek de kullaniciyi
+            # "once zb, sonra zb kapat" diye beklemeye zorluyordu.
+            if ($d.state -eq 'recording') {
+                Write-Host "zabit: kayit suruyor, once bitiriliyor (not yazilacak)..." -ForegroundColor Cyan
+                Invoke-ZabitCli -Ayar $ayar -ZabitArgs @('toggle') | Out-Null
+                Start-Sleep -Seconds 1
+                $d = Get-ZabitDurum -Ayar $ayar
+            }
+            if ($d -and $d.state -eq 'processing') {
+                Write-Host "zabit: ozet kosuyor, bitmesi bekleniyor (Ctrl+C ile cikabilirsin, is arkada surer)." -ForegroundColor Cyan
+                $sonAsama = ''
+                $basla = Get-Date
+                while ($d -and $d.state -eq 'processing') {
+                    if ($d.processing_stage -and $d.processing_stage -ne $sonAsama) {
+                        $sonAsama = $d.processing_stage
+                        Write-Host ("  asama: " + $sonAsama + "  (" + [int]((Get-Date) - $basla).TotalSeconds + " sn)") -ForegroundColor DarkGray
+                    }
+                    if (((Get-Date) - $basla).TotalMinutes -gt 60) {
+                        Write-Host "zabit: ozet bir saattir surdu, beklemeyi birakiyorum. Daemon'a dokunulmadi." -ForegroundColor Yellow
+                        return
+                    }
+                    Start-Sleep -Seconds 5
+                    $d = Get-ZabitDurum -Ayar $ayar
+                }
+                if (-not $d) { Write-Host "zabit: daemon kendiliginden kapanmis."; return }
+                if ($d.last_error) { Write-Host ("zabit: ozet hatayla bitti -> " + $d.last_error) -ForegroundColor Yellow }
+                elseif ($d.last_report) { Write-Host ("zabit: not yazildi -> " + $d.last_report.note_path) -ForegroundColor Green }
+            }
+            if ($d -and $d.state -eq 'recording') {
+                Write-Host "zabit: kayit hala suruyor, daemon'a dokunulmadi. '$($ayar.Alias)' ile bitir." -ForegroundColor Yellow
                 return
             }
             $surec = $null
