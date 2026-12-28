@@ -135,9 +135,12 @@ function Start-ZabitDaemon {
     $argv = @('-m', 'zabit')
     if (Test-Path $Ayar.Config) { $argv += @('--config', $Ayar.Config) }
     $argv += @('daemon', '--port', "$($Ayar.Port)")
-    # ⚠ Tepsi acikken kayit baslatma daemon'u blokluyor (olculdu: toggle 5,8 sn
-    # sonra ReadTimeout ve panel cevap vermez hale geliyor; tepsisiz 2,6 sn ve
-    # 'started'). Tepsi istenirse .env icinde ZABIT_TRAY=1 yapilir.
+    # Tepsi varsayilan olarak kapali. Bir zamanlar zorunluydu: tepsi acikken
+    # kayit baslatmak daemon'u bloklar, panel cevap vermezdi (kusur 11, toggle
+    # 5,8 sn sonra ReadTimeout). O kusur 28 Aralik'ta kokunden cozuldu
+    # (bildirim artik kendi is parcaciginda kosuyor) ve tepsili daemonla tam
+    # zincir olculdu; simdi kapali olmasi yalnizca bir TERCIH: gorunur bir
+    # simge istemeyen kurulum. Istenirse .env icinde ZABIT_TRAY=1 yapilir.
     if (-not $Ayar.Tepsi) { $argv += '--no-tray' }
     Start-Process -FilePath $Ayar.PythonW -ArgumentList $argv -WorkingDirectory $Ayar.Home -WindowStyle Hidden | Out-Null
     for ($i = 0; $i -lt 40; $i++) {
