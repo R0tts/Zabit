@@ -60,22 +60,38 @@ def describe_channel_levels(recorder: Any) -> str:
     device while the user listened on a headset. Nothing raised, and the
     transcript came back as a monologue.
 
+    A peak above the silence threshold is not the same as a usable channel.
+    Measured on 28 Dec during a live meeting: the microphone channel peaked at
+    -17,8 dBFS, comfortably "not silent", while its RMS sat at -60 dBFS; one
+    minute of it transcribed to 12 words against the system channel's 119. So
+    the peak answers "did anything arrive" and the RMS answers "is there enough
+    of it", and both are reported.
+
     Returns an empty string for recorders that do not measure levels.
     """
     peaks = getattr(recorder, "channel_peaks", None) or {}
     if not peaks:
         return ""
     threshold = int(getattr(recorder, "SILENCE_PEAK", 150))
+    weak_rms = float(getattr(recorder, "WEAK_RMS_DB", -50.0))
+    rms_map = getattr(recorder, "channel_rms_db", None) or {}
     labels = {"mic": "mikrofon", "system": "sistem sesi"}
     parts: list[str] = []
     silent: list[str] = []
+    weak: list[str] = []
     for key, peak in peaks.items():
         label = labels.get(key, key)
         level = "-inf" if peak <= 0 else f"{20 * math.log10(peak / 32767):.0f}"
-        parts.append(f"{label} {level} dBFS")
+        rms = rms_map.get(key)
+        if rms is not None and rms > float("-inf"):
+            parts.append(f"{label} tepe {level} / ort {rms:.0f} dBFS")
+        else:
+            parts.append(f"{label} {level} dBFS")
         if peak < threshold:
             silent.append(label)
-    line = "Kanal tepe seviyeleri: " + ", ".join(parts)
+        elif rms is not None and rms < weak_rms:
+            weak.append(f"{label} (ort {rms:.0f} dBFS)")
+    line = "Kanal seviyeleri: " + ", ".join(parts)
     per_device = getattr(recorder, "loopback_peaks", None) or {}
     if len(per_device) > 1:
         # Every output device is captured and summed, so the "system" peak above is
@@ -97,5 +113,13 @@ def describe_channel_levels(recorder: Any) -> str:
             + ". Bu kanal kayda hic girmedi. Yanlis aygit secilmis olabilir; "
             "config'de [recorder] monitor_device (sistem sesi) ya da mic_device ile "
             "dogru aygiti sabitleyebilirsin."
+        )
+    if weak:
+        line += (
+            "\n[UYARI] Cok zayif kanal: "
+            + ", ".join(weak)
+            + ". Ses geliyor ama konusma cikarmaya yetmeyebilir: Windows'ta o aygitin "
+            "seviyesini yukselt, ya da mikrofon kulaklikta degilse dizustunun "
+            "mikrofonundan uzak kalmadigini kontrol et."
         )
     return line

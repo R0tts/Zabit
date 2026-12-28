@@ -122,6 +122,49 @@ def test_state_listener_runs_off_the_lock(tmp_path: Path):
     assert gorulen == [PipelineState.RECORDING]
 
 
+# --- "is my microphone coming through?" during the recording ----------------
+
+def test_channel_levels_are_reported_while_recording(tmp_path: Path):
+    """Levels have to be readable while they can still be acted on.
+
+    The recorder kept running peaks all along, but they only left the process at
+    stop(). Measured on 28 Dec during a live meeting: the panel said `recording`
+    and nothing else, while the microphone channel was being written at -60 dBFS.
+    """
+    cfg = _cfg(tmp_path)
+    recorder = _FakeRecorder(tmp_path / "rec.wav")
+    controller = _controller(_FakeNotifier(), cfg, recorder)
+
+    assert controller.last_channel_levels == "", "kayit yokken rapor olmamali"
+
+    recorder.channel_peaks = {"mic": 12400, "system": 9000}
+    recorder.channel_rms_db = {"mic": -32.0, "system": -24.0}
+    controller.start_recording(title="Canli Olcum")
+
+    rapor = controller.last_channel_levels
+    assert "mikrofon tepe" in rapor
+    assert "ort -32 dBFS" in rapor
+    assert "ort -24 dBFS" in rapor
+
+
+def test_live_levels_give_way_to_the_finished_recording(tmp_path: Path, opened_documents):
+    """Once the recording ends, the frozen report is what the panel shows."""
+    cfg = _cfg(tmp_path)
+    recorder = _FakeRecorder(tmp_path / "rec.wav")
+    recorder.channel_peaks = {"mic": 12400, "system": 9000}
+    recorder.channel_rms_db = {"mic": -32.0, "system": -24.0}
+    controller = _controller(_FakeNotifier(), cfg, recorder)
+
+    controller.start_recording(title="Bitecek")
+    assert "ort -32 dBFS" in controller.last_channel_levels
+    th = controller.stop_and_process()
+    if th is not None:
+        th.join(timeout=20)
+    assert controller.state == PipelineState.IDLE
+    # Still reported, now from the stored line rather than the live recorder.
+    assert "mikrofon" in controller.last_channel_levels
+
+
 # --- a recording nobody stops (S2) -----------------------------------------
 
 def test_daemon_stops_a_recording_that_ran_past_the_limit(tmp_path: Path):
@@ -280,7 +323,8 @@ def test_reader_reopens_an_arm_that_died(tmp_path: Path):
         return taze
 
     out_q: queue.Queue[array.array] = queue.Queue(maxsize=64)
-    peak = [0]
+    # [peak, sum of squares, sample count]: the reader keeps RMS as it goes.
+    peak = [0, 0, 0]
     th = threading.Thread(
         target=rec._read_loop,
         args=(olen, 160, 1, rec.sample_rate, out_q, peak),
@@ -322,7 +366,7 @@ def test_reader_gives_up_after_the_retry_limit(tmp_path: Path):
     out_q: queue.Queue[array.array] = queue.Queue(maxsize=8)
     th = threading.Thread(
         target=rec._read_loop,
-        args=(_DyingStream(0, b""), 160, 1, rec.sample_rate, out_q, [0]),
+        args=(_DyingStream(0, b""), 160, 1, rec.sample_rate, out_q, [0, 0, 0]),
         kwargs={"name": "sistem", "reopen": _reopen},
         daemon=True,
     )

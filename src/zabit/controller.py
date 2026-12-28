@@ -184,9 +184,28 @@ class PipelineController:
 
     @property
     def last_channel_levels(self) -> str:
-        """Per-channel peak report from the most recent recording, if measured."""
+        """Channel levels: live while recording, otherwise the last recording's.
+
+        Reported live because that is when the answer is worth something. The
+        recorder has kept running peaks all along, but they only left the
+        process at stop(): on 10 Dec half of an 83-minute meeting was lost to a
+        channel nobody could see, and on 28 Dec a live meeting recorded its own
+        side at -60 dBFS with nothing saying so until it ended.
+        """
         with self._lock:
-            return self._last_channel_levels
+            durum = self._state
+            kaydedici = self._recorder
+            son = self._last_channel_levels
+        # Read outside the lock: this touches the recorder, and the tray
+        # deadlock was exactly a foreign call made while holding it.
+        if durum == PipelineState.RECORDING and kaydedici is not None:
+            try:
+                canli = describe_channel_levels(kaydedici)
+            except Exception:
+                canli = ""
+            if canli:
+                return canli
+        return son
 
     @property
     def last_error(self) -> str | None:

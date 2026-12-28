@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import math
 import queue
 import struct
 import threading
@@ -182,6 +183,11 @@ class WindowsWASAPIRecorder:
     """Captures the Windows mic (Left) + default output loopback (Right), and every other output to its own file."""
 
     SILENCE_PEAK = 150
+    # Above the silence threshold but below this RMS: audio arrives and carries
+    # almost no speech. The two reference points measured on this machine are a
+    # working microphone at -39,5 dBFS (75 segments from a five-minute call) and
+    # a weak one at -60 dBFS (12 words a minute).
+    WEAK_RMS_DB = -50.0
     """Peak |sample| below which a 16-bit channel counts as silent (about -47 dBFS)."""
 
     STALL_SECONDS = 10.0
@@ -206,9 +212,19 @@ class WindowsWASAPIRecorder:
         self.loopback_formats: dict[str, str] = {}
         self.side_files: dict[str, Path] = {}
         self.mic_fallback: str | None = None
-        self.channel_peaks: dict[str, int] = {}
-        self.loopback_peaks: dict[str, int] = {}
-        self._peak_mic = [0]
+        # Filled by stop() (and by tests) to freeze the final numbers. While
+        # these are empty the properties below report the live boxes, so the
+        # panel can answer "is my microphone coming through?" during a recording
+        # rather than only after it.
+        self._frozen_peaks: dict[str, int] = {}
+        self._frozen_loopback_peaks: dict[str, int] = {}
+        # [peak, sum of squares, sample count]: the peak alone cannot tell a
+        # channel carrying speech from one carrying a single click. The live
+        # recording measured on 28 Dec peaked at -17,8 dBFS and still gave 12
+        # words a minute against the other channel's 119, because its RMS was
+        # -60 dBFS. The running sum is what makes RMS available without keeping
+        # any audio in memory.
+        self._peak_mic = [0, 0, 0]
         self._sys_peaks: list[list[int]] = []
         self._sys_names: list[str] = []
         self._stop_event = threading.Event()
@@ -272,6 +288,8 @@ class WindowsWASAPIRecorder:
                             peak = max(max(resampled), -min(resampled))
                             if peak > peak_box[0]:
                                 peak_box[0] = peak
+                            peak_box[1] += sum(x * x for x in resampled)
+                            peak_box[2] += len(resampled)
                         try:
                             out_q.put_nowait(resampled)
                         except queue.Full:
@@ -376,10 +394,12 @@ class WindowsWASAPIRecorder:
         self._stop_event.clear()
         self._error = None
         self._peak_mic[0] = 0
+        self._peak_mic[1] = 0
+        self._peak_mic[2] = 0
         self._sys_peaks = []
         self._sys_names = []
-        self.channel_peaks = {}
-        self.loopback_peaks = {}
+        self._frozen_peaks = {}
+        self._frozen_loopback_peaks = {}
         self.skipped_loopbacks = {}
         self.loopback_formats = {}
         self.side_files = {}
@@ -429,7 +449,7 @@ class WindowsWASAPIRecorder:
                 self.skipped_loopbacks[name] = str(opened_error)
                 continue
             q: queue.Queue[array.array] = queue.Queue(maxsize=64)
-            peak_box = [0]
+            peak_box = [0, 0, 0]
             sys_specs.append((stream, frames, ch, rate, q, peak_box, as_float))
             sys_devices.append(int(dev["index"]))
             self.loopback_formats[name] = "float32" if as_float else "int16"
@@ -605,6 +625,63 @@ class WindowsWASAPIRecorder:
             channels=2,
         )
 
+    @staticmethod
+    def _rms_db(box: list[int]) -> float | None:
+        """RMS of one capture arm in dBFS; None when it was never measured.
+
+        "Not measured" and "measured as silence" must stay apart: a frozen peak
+        with no RMS behind it (a test, or a recorder that only counts peaks)
+        would otherwise read as -inf and have its channel called too quiet.
+        """
+        if len(box) < 3 or box[2] <= 0:
+            return None
+        if box[1] <= 0:
+            return float("-inf")
+        rms = math.sqrt(box[1] / box[2])
+        if rms <= 0:
+            return float("-inf")
+        return 20.0 * math.log10(rms / 32768.0)
+
+    @property
+    def channel_peaks(self) -> dict[str, int]:
+        """Peak sample per channel: frozen after stop(), live while recording."""
+        if self._frozen_peaks:
+            return self._frozen_peaks
+        return {
+            "mic": self._peak_mic[0],
+            "system": self._sys_peaks[0][0] if self._sys_peaks else 0,
+        }
+
+    @channel_peaks.setter
+    def channel_peaks(self, value: dict[str, int]) -> None:
+        self._frozen_peaks = value
+
+    @property
+    def channel_rms_db(self) -> dict[str, float]:
+        """RMS per channel in dBFS. This is the number that says "too quiet".
+
+        A channel appears here only if it was actually measured.
+        """
+        olculen: dict[str, float] = {}
+        mic = self._rms_db(self._peak_mic)
+        if mic is not None:
+            olculen["mic"] = mic
+        if self._sys_peaks:
+            system = self._rms_db(self._sys_peaks[0])
+            if system is not None:
+                olculen["system"] = system
+        return olculen
+
+    @property
+    def loopback_peaks(self) -> dict[str, int]:
+        if self._frozen_loopback_peaks:
+            return self._frozen_loopback_peaks
+        return {name: box[0] for name, box in zip(self._sys_names, self._sys_peaks)}
+
+    @loopback_peaks.setter
+    def loopback_peaks(self, value: dict[str, int]) -> None:
+        self._frozen_loopback_peaks = value
+
     def _main_sources_dead(self) -> bool:
         """True when neither the mic nor the main loopback can deliver another frame."""
         if "mic" not in self.dead_readers:
@@ -660,11 +737,11 @@ class WindowsWASAPIRecorder:
         # "system" is the main channel only, which is the default output's
         # loopback. The extra devices live in their own files and must not make the
         # main channel look healthy when it is silent.
-        self.channel_peaks = {
+        self._frozen_peaks = {
             "mic": self._peak_mic[0],
             "system": self._sys_peaks[0][0] if self._sys_peaks else 0,
         }
-        self.loopback_peaks = {
+        self._frozen_loopback_peaks = {
             name: box[0] for name, box in zip(self._sys_names, self._sys_peaks)
         }
 

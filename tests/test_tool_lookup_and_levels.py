@@ -148,3 +148,100 @@ def test_real_recorder_threshold_calls_the_measured_failure_silent():
     warning = report.split("[UYARI]", 1)[1]
     assert "sistem sesi" in warning
     assert "mikrofon" not in warning, "a channel that carried audio must not be flagged"
+
+
+# --- a channel that is not silent but still carries no speech ---------------
+#
+# Measured on 28 December 2026, during a live meeting: the microphone channel
+# peaked at -17,8 dBFS, comfortably above the silence threshold, while its RMS
+# sat at -60 dBFS. One minute of that channel transcribed to 12 words; the same
+# minute of the system channel gave 119. The peak alone called it healthy.
+
+
+def _wasapi_with_levels(mic_peak, mic_rms_db, sys_peak, sys_rms_db):
+    """Recorder whose live boxes hold the given peak and RMS, as a reader would."""
+    import math
+
+    from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+    def _box(peak, rms_db, samples=16000):
+        if rms_db is None:
+            return [peak, 0, 0]  # peak counted, RMS never measured
+        amplitude = 32768 * (10 ** (rms_db / 20))
+        return [peak, int(amplitude * amplitude * samples), samples]
+
+    rec = WindowsWASAPIRecorder()
+    rec._peak_mic[:] = _box(mic_peak, mic_rms_db)
+    rec._sys_peaks = [_box(sys_peak, sys_rms_db)]
+    rec._sys_names = ["Headphones (AirPods Pro) [Loopback]"]
+    return rec
+
+
+def test_weak_channel_is_flagged_even_though_it_is_not_silent():
+    rec = _wasapi_with_levels(mic_peak=4221, mic_rms_db=-60.0, sys_peak=16000, sys_rms_db=-22.0)
+    report = describe_channel_levels(rec)
+
+    assert "ort -60 dBFS" in report, "the RMS must be reported, not only the peak"
+    assert "Sessiz kalan kanal" not in report, "the channel did carry audio"
+    warning = report.split("[UYARI]", 1)[1]
+    assert "Cok zayif kanal" in warning
+    assert "mikrofon" in warning
+    assert "sistem sesi" not in warning, "a healthy channel must not be flagged"
+
+
+def test_a_working_microphone_is_not_called_weak():
+    """-39,5 dBFS RMS is the measured level of a mic that produced 75 segments."""
+    rec = _wasapi_with_levels(mic_peak=32000, mic_rms_db=-39.5, sys_peak=16000, sys_rms_db=-22.0)
+    assert "[UYARI]" not in describe_channel_levels(rec)
+
+
+def test_an_unmeasured_rms_is_not_read_as_weak():
+    """No RMS behind a peak means "not measured", not "too quiet"."""
+    rec = _wasapi_with_levels(mic_peak=12400, mic_rms_db=None, sys_peak=9000, sys_rms_db=None)
+    report = describe_channel_levels(rec)
+    assert "Cok zayif" not in report
+    assert "ort" not in report, "an unmeasured channel must not print an RMS"
+
+
+def test_reader_accumulates_rms_as_it_reads():
+    """The RMS has to come from the audio, not from a later pass over the file."""
+    import array
+    import queue
+    import threading
+    import time
+
+    from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+    class _Tone:
+        def __init__(self, amplitude: int):
+            self.payload = array.array("h", [amplitude, -amplitude] * 80).tobytes()
+
+        def read(self, frames, exception_on_overflow=False):
+            time.sleep(0.001)
+            return self.payload
+
+        def stop_stream(self):
+            pass
+
+        def close(self):
+            pass
+
+    rec = WindowsWASAPIRecorder()
+    rec._stop_event.clear()
+    # The mic box itself, so channel_rms_db reads what the reader wrote.
+    kutu = rec._peak_mic
+    out_q: queue.Queue[array.array] = queue.Queue(maxsize=256)
+    th = threading.Thread(
+        target=rec._read_loop,
+        args=(_Tone(3277), 160, 1, rec.sample_rate, out_q, kutu),
+        kwargs={"name": "mic"},
+        daemon=True,
+    )
+    th.start()
+    time.sleep(0.3)
+    rec._stop_event.set()
+    th.join(timeout=5)
+
+    assert kutu[2] > 0, "hic ornek sayilmadi"
+    # A square wave at amplitude 3277 has RMS 3277, i.e. about -20 dBFS.
+    assert -21.0 < rec.channel_rms_db["mic"] < -19.0

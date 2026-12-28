@@ -486,6 +486,13 @@ HTML_TEMPLATE = """<!doctype html>
     </div>
 
     <!-- LIVE MEETING NOTES (GRANOLA STYLE) -->
+    <!-- CHANNEL LEVELS: readable while the recording is still running, because
+         that is when a weak or silent channel can still be fixed. -->
+    <section id="levelsCard" class="card hidden" style="margin-bottom: 18px;">
+      <h2><span data-i18n="levelsTitle">Channel levels</span></h2>
+      <pre id="levelsBody" class="sub" style="white-space: pre-wrap; margin: 0;"></pre>
+    </section>
+
     <section id="liveNotesCard" class="card hidden" style="margin-bottom: 18px; border-color: rgba(239, 68, 68, 0.45);">
       <h2>
         <span data-i18n="liveNotesTitle">Live Meeting Notes (prioritized by AI)</span>
@@ -804,6 +811,7 @@ HTML_TEMPLATE = """<!doctype html>
         stage1: "1/3 Transcribing (Whisper)",
         stage2: "2/3 Summarizing (LLM)",
         stage3: "3/3 Saving to Vault",
+        levelsTitle: "Channel levels",
         liveNotesTitle: "Live Meeting Notes (prioritized by AI)",
         liveNotesSub: "Jot quick bullets while recording — the summarizer will weave these into your summary and action items.",
         lblMicDevice: "Microphone Device",
@@ -884,6 +892,7 @@ HTML_TEMPLATE = """<!doctype html>
         stage1: "1/3 Transkripsiyon (Whisper)",
         stage2: "2/3 Özetleniyor (LLM)",
         stage3: "3/3 Kasaya Yazılıyor",
+        levelsTitle: "Kanal seviyeleri",
         liveNotesTitle: "Canlı Toplantı Notları (AI önceliklendirir)",
         liveNotesSub: "Kayıt sürerken kısa maddeler düşebilirsin — özetleyici bunları transkriptle harmanlar.",
         lblMicDevice: "Mikrofon Cihazı",
@@ -1090,6 +1099,17 @@ HTML_TEMPLATE = """<!doctype html>
       document.getElementById("btnStart").classList.toggle("hidden", data.state !== "idle");
       document.getElementById("btnStop").classList.toggle("hidden", data.state !== "recording");
       document.getElementById("liveNotesCard").classList.toggle("hidden", data.state !== "recording");
+
+      // Channel levels, live while recording and kept after it: a warning line
+      // is marked so a weak or silent channel is not read as ordinary text.
+      const levelsCard = document.getElementById("levelsCard");
+      const levels = data.channel_levels || "";
+      levelsCard.classList.toggle("hidden", !levels);
+      if (levels) {
+        const body = document.getElementById("levelsBody");
+        body.textContent = levels;
+        body.style.color = levels.indexOf("[UYARI]") >= 0 ? "var(--danger, #ef4444)" : "";
+      }
 
       // Processing stage progress bar
       const stageBar = document.getElementById("stageBar");
