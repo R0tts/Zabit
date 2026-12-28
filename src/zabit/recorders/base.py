@@ -50,6 +50,38 @@ def default_recording_path(title: str | None = None, ext: str = ".wav") -> Path:
     return rec_dir / f"{ts}{suffix}{ext}"
 
 
+def channel_meters(recorder: Any) -> dict[str, dict[str, float | bool]]:
+    """Per-channel numbers for a live meter: peak dBFS, RMS dBFS and verdict.
+
+    The text report answers "what happened"; a meter answers "is it working
+    right now", and that is the question somebody asks while the meeting is
+    still going. Both read the same two measurements, so the bar and the
+    sentence can never disagree.
+    """
+    peaks = getattr(recorder, "channel_peaks", None) or {}
+    if not peaks:
+        return {}
+    threshold = int(getattr(recorder, "SILENCE_PEAK", 150))
+    weak_rms = float(getattr(recorder, "WEAK_RMS_DB", -50.0))
+    rms_map = getattr(recorder, "channel_rms_db", None) or {}
+
+    olcumler: dict[str, dict[str, float | bool]] = {}
+    for key, peak in peaks.items():
+        tepe_db = float("-inf") if peak <= 0 else 20 * math.log10(peak / 32767)
+        rms = rms_map.get(key)
+        sessiz = peak < threshold
+        zayif = (not sessiz) and rms is not None and rms < weak_rms
+        olcumler[key] = {
+            "peak_db": tepe_db,
+            "rms_db": rms if rms is not None else float("-inf"),
+            "has_rms": rms is not None,
+            "silent": sessiz,
+            "weak": bool(zayif),
+            "weak_rms_db": weak_rms,
+        }
+    return olcumler
+
+
 def describe_channel_levels(recorder: Any) -> str:
     """Report per-channel peaks, naming any channel that stayed silent.
 

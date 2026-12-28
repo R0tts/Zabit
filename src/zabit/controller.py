@@ -22,6 +22,7 @@ from zabit.recorders import (
     Recorder,
     create_recorder,
     default_recording_path,
+    channel_meters,
     describe_channel_levels,
 )
 from zabit.retention import cleanup_old_recordings
@@ -197,6 +198,20 @@ class PipelineController:
             if self._state == PipelineState.IDLE:
                 return None
             return self._active_recording_path
+
+    @property
+    def channel_meters(self) -> dict[str, dict[str, float | bool]]:
+        """Live per-channel numbers while recording; empty when idle."""
+        with self._lock:
+            durum = self._state
+            kaydedici = self._recorder
+        if durum != PipelineState.RECORDING or kaydedici is None:
+            return {}
+        # Outside the lock, like last_channel_levels: this touches the recorder.
+        try:
+            return channel_meters(kaydedici)
+        except Exception:
+            return {}
 
     @property
     def last_channel_levels(self) -> str:

@@ -490,6 +490,12 @@ HTML_TEMPLATE = """<!doctype html>
          that is when a weak or silent channel can still be fixed. -->
     <section id="levelsCard" class="card hidden" style="margin-bottom: 18px;">
       <h2><span data-i18n="levelsTitle">Channel levels</span></h2>
+      <!-- Live meters. The scale is dBFS, which is what the measurement is in:
+           0 is full scale and everything useful sits below it, so the bar is
+           drawn from -70 dBFS up. The RMS bar is the one that says "is there
+           enough of it"; the peak is drawn as a thin marker on the same scale
+           so a single click cannot look like a healthy channel. -->
+      <div id="levelsMeters" style="display: none; margin-bottom: 12px;"></div>
       <pre id="levelsBody" class="sub" style="white-space: pre-wrap; margin: 0;"></pre>
     </section>
 
@@ -812,6 +818,13 @@ HTML_TEMPLATE = """<!doctype html>
         stage2: "2/3 Summarizing (LLM)",
         stage3: "3/3 Saving to Vault",
         levelsTitle: "Channel levels",
+        meterMic: "Microphone",
+        meterSystem: "System audio",
+        meterAvg: "avg",
+        meterPeak: "peak",
+        meterOk: "ok",
+        meterWeak: "too quiet",
+        meterSilent: "silent",
         liveNotesTitle: "Live Meeting Notes (prioritized by AI)",
         liveNotesSub: "Jot quick bullets while recording — the summarizer will weave these into your summary and action items.",
         lblMicDevice: "Microphone Device",
@@ -893,6 +906,13 @@ HTML_TEMPLATE = """<!doctype html>
         stage2: "2/3 Özetleniyor (LLM)",
         stage3: "3/3 Kasaya Yazılıyor",
         levelsTitle: "Kanal seviyeleri",
+        meterMic: "Mikrofon",
+        meterSystem: "Sistem sesi",
+        meterAvg: "ort",
+        meterPeak: "tepe",
+        meterOk: "iyi",
+        meterWeak: "cok zayif",
+        meterSilent: "sessiz",
         liveNotesTitle: "Canlı Toplantı Notları (AI önceliklendirir)",
         liveNotesSub: "Kayıt sürerken kısa maddeler düşebilirsin — özetleyici bunları transkriptle harmanlar.",
         lblMicDevice: "Mikrofon Cihazı",
@@ -1086,6 +1106,45 @@ HTML_TEMPLATE = """<!doctype html>
       selectProfile(selectedWhisperProfile);
     }
 
+    // dBFS to a 0..1 bar position. -70 is the floor: below that nothing
+    // useful was recorded, and a linear dB scale keeps equal steps equal.
+    const METER_FLOOR_DB = -70;
+    function meterFraction(db) {
+      if (db === null || db === undefined || db === "-Infinity" || db <= METER_FLOOR_DB) return 0;
+      if (db >= 0) return 1;
+      return (db - METER_FLOOR_DB) / (0 - METER_FLOOR_DB);
+    }
+    function meterLabel(db) {
+      if (db === null || db === undefined || db === "-Infinity" || db <= METER_FLOOR_DB) return "-inf";
+      return Math.round(db) + " dBFS";
+    }
+    function renderLevelMeters(meters) {
+      const host = document.getElementById("levelsMeters");
+      const keys = Object.keys(meters);
+      if (!keys.length) { host.style.display = "none"; host.innerHTML = ""; return; }
+      host.style.display = "block";
+      const names = { mic: t("meterMic"), system: t("meterSystem") };
+      host.innerHTML = keys.map(function (k) {
+        const m = meters[k];
+        const rmsPct = Math.round(meterFraction(m.rms_db) * 100);
+        const peakPct = Math.round(meterFraction(m.peak_db) * 100);
+        // The verdict decides the colour, not the number: the thresholds live
+        // in one place on the Python side and the bar must not disagree.
+        const color = m.silent ? "#6b7280" : (m.weak ? "#f59e0b" : "#22c55e");
+        const durum = m.silent ? t("meterSilent") : (m.weak ? t("meterWeak") : t("meterOk"));
+        return '<div style="margin-bottom:10px;">'
+          + '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;">'
+          + '<span>' + (names[k] || k) + ' <span style="opacity:.6">' + durum + '</span></span>'
+          + '<span style="opacity:.75;font-variant-numeric:tabular-nums;">'
+          + t("meterAvg") + ' ' + meterLabel(m.rms_db) + ' / ' + t("meterPeak") + ' ' + meterLabel(m.peak_db)
+          + '</span></div>'
+          + '<div style="position:relative;height:10px;border-radius:5px;background:rgba(127,127,127,.18);overflow:hidden;">'
+          + '<div style="height:100%;width:' + rmsPct + '%;background:' + color + ';transition:width .25s;"></div>'
+          + '<div title="' + t("meterPeak") + '" style="position:absolute;top:0;bottom:0;left:calc(' + peakPct + '% - 1px);width:2px;background:rgba(255,255,255,.85);box-shadow:0 0 0 1px rgba(0,0,0,.35);"></div>'
+          + '</div></div>';
+      }).join("");
+    }
+
     function updateStatusUI(data) {
       currentState = data;
 
@@ -1110,6 +1169,7 @@ HTML_TEMPLATE = """<!doctype html>
         body.textContent = levels;
         body.style.color = levels.indexOf("[UYARI]") >= 0 ? "var(--danger, #ef4444)" : "";
       }
+      renderLevelMeters(data.channel_meters || {});
 
       // Processing stage progress bar
       const stageBar = document.getElementById("stageBar");

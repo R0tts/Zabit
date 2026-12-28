@@ -9,6 +9,7 @@ from zabit.recorders.base import (
     Recorder,
     RecordingSession,
     default_recording_path,
+    channel_meters,
     describe_channel_levels,
 )
 from zabit.recorders.linux_pipewire import LinuxPipeWireRecorder
@@ -52,5 +53,6 @@ __all__ = [
     "WindowsWASAPIRecorder",
     "create_recorder",
     "default_recording_path",
+    "channel_meters",
     "describe_channel_levels",
 ]

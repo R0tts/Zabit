@@ -134,6 +134,9 @@ class WebUIServer:
             "live_notes": self.controller.live_notes,
             "last_error": self.controller.last_error,
             "channel_levels": self.controller.last_channel_levels,
+            # Numbers for the live meter, from the same two measurements the
+            # text report uses, so the bar and the sentence cannot disagree.
+            "channel_meters": self.controller.channel_meters,
             # The shell's orphan scan needs to know which file is live, or it
             # reports the meeting being recorded as an unprocessed recording.
             "active_recording": (

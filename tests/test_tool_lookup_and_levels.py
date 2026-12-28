@@ -302,3 +302,46 @@ def test_the_setting_survives_a_config_round_trip(tmp_path):
 
     yol.write_text(tomli_w.dumps({"vault": {"path": str(tmp_path)}}), encoding="utf-8")
     assert load_config(yol).vault.avoid_em_dash is False
+
+
+# --- numbers for the live meter (28 Dec) -----------------------------------
+
+
+def test_meters_and_text_report_read_the_same_measurements():
+    """A bar that disagrees with the sentence beside it is worse than no bar."""
+    from zabit.recorders.base import channel_meters
+
+    rec = _wasapi_with_levels(mic_peak=4221, mic_rms_db=-60.0, sys_peak=16000, sys_rms_db=-22.0)
+    olcumler = channel_meters(rec)
+    rapor = describe_channel_levels(rec)
+
+    assert olcumler["mic"]["weak"] is True
+    assert olcumler["system"]["weak"] is False
+    assert olcumler["mic"]["silent"] is False
+    assert round(olcumler["mic"]["rms_db"]) == -60
+    assert round(olcumler["system"]["peak_db"]) == -6
+    # The verdict the bar colours by is the verdict the sentence states.
+    assert "Cok zayif kanal: mikrofon" in rapor
+    assert "sistem sesi" not in rapor.split("[UYARI]", 1)[1]
+
+
+def test_a_silent_channel_is_reported_as_silent_not_weak():
+    from zabit.recorders.base import channel_meters
+
+    rec = _wasapi_with_levels(mic_peak=12400, mic_rms_db=-30.0, sys_peak=3, sys_rms_db=-81.0)
+    olcumler = channel_meters(rec)
+    assert olcumler["system"]["silent"] is True
+    assert olcumler["system"]["weak"] is False, "sessiz kanal ayrica zayif sayilmamali"
+
+
+def test_meters_say_silent_when_nothing_was_measured():
+    """A fresh recorder reads as silent, and a recorder-less object as nothing."""
+    from zabit.recorders.base import channel_meters
+    from zabit.recorders.windows_wasapi import WindowsWASAPIRecorder
+
+    bos = channel_meters(WindowsWASAPIRecorder())
+    assert bos["mic"]["silent"] is True
+    assert bos["mic"]["has_rms"] is False
+    assert bos["mic"]["weak"] is False, "olculmemis kanal zayif sayilmamali"
+    # An object that measures nothing at all gives no meter to draw.
+    assert channel_meters(object()) == {}
